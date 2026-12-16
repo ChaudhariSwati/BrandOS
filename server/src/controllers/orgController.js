@@ -1,6 +1,7 @@
 const Organization = require('../models/Organization');
 const User = require('../models/User');
 const Asset = require('../models/Asset');
+const ExportEvent = require('../models/ExportEvent');
 const { requireRole } = require('../middleware/authMiddleware');
 
 // GET /api/orgs/current
@@ -70,16 +71,35 @@ const getStats = async (req, res, next) => {
       { $group: { _id: '$type', count: { $sum: 1 } } },
     ]);
     const memberCount = await User.countDocuments({ org: req.orgId });
-    const thisMonth = new Date();
-    thisMonth.setDate(1);
-    thisMonth.setHours(0, 0, 0, 0);
-    const exportsThisMonth = await Asset.countDocuments({ org: req.orgId, updatedAt: { $gte: thisMonth } });
+    const now = new Date();
+    const currentMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const chartStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1));
+    const [exportsThisMonth, exportBuckets, recentExports] = await Promise.all([
+      ExportEvent.countDocuments({ org: req.orgId, createdAt: { $gte: currentMonth } }),
+      ExportEvent.aggregate([
+        { $match: { org: require('mongoose').Types.ObjectId.createFromHexString(req.orgId), createdAt: { $gte: chartStart } } },
+        { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$createdAt' } }, count: { $sum: 1 } } },
+        { $sort: { _id: 1 } },
+      ]),
+      ExportEvent.find({ org: req.orgId })
+        .sort('-createdAt')
+        .limit(8)
+        .populate('asset', 'name type')
+        .populate('user', 'name'),
+    ]);
+    const exportCounts = new Map(exportBuckets.map((bucket) => [bucket._id, bucket.count]));
+    const exportsOverTime = Array.from({ length: 6 }, (_, index) => {
+      const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5 + index, 1)).toISOString().slice(0, 7);
+      return { month, count: exportCounts.get(month) || 0 };
+    });
 
     res.json({
       totalAssets,
       memberCount,
       exportsThisMonth,
       assetTypes,
+      exportsOverTime,
+      recentExports,
     });
   } catch (err) {
     next(err);

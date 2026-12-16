@@ -1,4 +1,5 @@
 const Asset = require('../models/Asset');
+const ExportEvent = require('../models/ExportEvent');
 const User = require('../models/User');
 const Organization = require('../models/Organization');
 const PDFDocument = require('pdfkit');
@@ -109,16 +110,27 @@ async function checkExportLimit(orgId, isDemo) {
     const thisMonth = new Date();
     thisMonth.setDate(1);
     thisMonth.setHours(0, 0, 0, 0);
-    const exportCount = await Asset.countDocuments({
-      org: orgId,
-      updatedAt: { $gte: thisMonth },
-      exportUrl: { $ne: '', $exists: true },
-    });
+    const exportCount = await ExportEvent.countDocuments({ org: orgId, createdAt: { $gte: thisMonth } });
     if (exportCount >= 10) {
       return false;
     }
   }
   return true;
+}
+
+async function recordExport(req, asset) {
+  const mongoose = require('mongoose');
+  if ((req.user && req.user.isDemo) || mongoose.connection.readyState !== 1 || !req.orgId || !asset?._id) return;
+  try {
+    await ExportEvent.create({
+      org: req.orgId,
+      asset: asset._id,
+      user: req.user?._id,
+      type: asset.type,
+    });
+  } catch (err) {
+    console.error('Failed to record asset export:', err.message);
+  }
 }
 
 /**
@@ -232,12 +244,14 @@ const renderCard = async (req, res, next) => {
       asset.exportUrl = exportUrl;
       await saveAssetIfPossible(asset);
 
+      await recordExport(req, asset);
       res.json({ exportUrl, assetId: asset._id });
     } catch (puppeteerErr) {
       console.warn('Puppeteer render failed:', puppeteerErr.message);
       const placeholder = `https://placehold.co/${dimensions.width}x${dimensions.height}?text=Card:+${encodeURIComponent(asset.name)}&font=poppins`;
       asset.exportUrl = placeholder;
       await saveAssetIfPossible(asset);
+      await recordExport(req, asset);
       res.json({
         exportUrl: placeholder,
         assetId: asset._id,
@@ -312,6 +326,7 @@ const renderPdf = async (req, res, next) => {
       asset.exportUrl = exportUrl;
       await saveAssetIfPossible(asset);
 
+      await recordExport(req, asset);
       res.json({ exportUrl, assetId: asset._id });
     } catch (puppeteerErr) {
       console.warn('Puppeteer PDF render failed, using PDFKit fallback:', puppeteerErr.message);
@@ -333,6 +348,7 @@ const renderPdf = async (req, res, next) => {
         if (exportUrl) {
           asset.exportUrl = exportUrl;
           await saveAssetIfPossible(asset);
+          await recordExport(req, asset);
           res.json({
             exportUrl,
             assetId: asset._id,
@@ -395,6 +411,12 @@ const downloadAsset = async (req, res, next) => {
       throw new Error('Asset not found');
     }
 
+    const withinLimit = await checkExportLimit(req.orgId, !!(req.user && req.user.isDemo));
+    if (!withinLimit) {
+      res.status(403);
+      throw new Error('Free tier limited to 10 exports per month. Upgrade to Pro for unlimited exports.');
+    }
+
     const kit = asset.brandKit;
     const canvasData = asset.data || {};
     const elements = canvasData.elements || [];
@@ -411,6 +433,7 @@ const downloadAsset = async (req, res, next) => {
 
         const proxyReq = https.get(asset.exportUrl, (proxyRes) => {
           if (proxyRes.statusCode === 200) {
+            recordExport(req, asset);
             proxyRes.pipe(res);
           } else {
             res.status(502);
@@ -438,6 +461,7 @@ const downloadAsset = async (req, res, next) => {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${safeName}.pdf"; filename*=UTF-8''${filename}`);
     res.setHeader('Content-Length', pdfBuffer.length);
+    await recordExport(req, asset);
     res.end(pdfBuffer);
 
     // Also upload to Cloudinary asynchronously for future use

@@ -31,7 +31,7 @@ const listAssets = async (req, res, next) => {
     const filter = { org: req.orgId };
     if (req.query.type) filter.type = req.query.type;
     const assets = await Asset.find(filter)
-      .populate('brandKit', 'name colors fonts')
+      .populate('brandKit', 'name colors fonts logoUrl')
       .populate('createdBy', 'name')
       .sort('-updatedAt');
     res.json(assets);

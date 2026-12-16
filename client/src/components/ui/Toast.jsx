@@ -26,7 +26,8 @@ export default function Toast({ message, type = 'info', onClose, duration = 5000
           animate={{ opacity: 1, y: 0, x: '-50%' }}
           exit={{ opacity: 0, y: -20, x: '-50%' }}
           style={{ background: v.bg, borderColor: v.color }}
-          role="alert"
+          role={type === 'error' ? 'alert' : 'status'}
+          aria-live={type === 'error' ? 'assertive' : 'polite'}
         >
           <span className="toast-icon" style={{ color: v.color }}>{v.icon}</span>
           <span className="toast-message">{message}</span>

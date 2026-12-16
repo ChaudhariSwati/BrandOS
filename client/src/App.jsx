@@ -15,8 +15,10 @@ import BrandKitEditor from './pages/BrandKitEditor';
 import Assets from './pages/Assets';
 import CardEditor from './pages/CardEditor';
 import LetterheadEditor from './pages/LetterheadEditor';
+import LetterheadCanvasEditor from './pages/LetterheadCanvasEditor';
 import InvoiceEditor from './pages/InvoiceEditor';
 import OrgDashboard from './pages/OrgDashboard';
+import ErrorBoundary from './components/ui/ErrorBoundary';
 
 function ProtectedRoute({ children, requireVerified = false }) {
   const { user, loading } = useAuth();
@@ -49,8 +51,9 @@ export default function App() {
         />
       )}
 
-      <AnimatePresence mode="wait">
-        <Routes>
+      <ErrorBoundary>
+        <AnimatePresence mode="wait">
+          <Routes>
           {/* Public auth routes */}
           <Route path="/login" element={<PublicRoute><LoginPage /></PublicRoute>} />
           <Route path="/signup" element={<PublicRoute><SignupPage /></PublicRoute>} />
@@ -68,14 +71,17 @@ export default function App() {
             <Route path="assets" element={<Assets />} />
             <Route path="assets/card/new" element={<CardEditor />} />
             <Route path="assets/card/:id" element={<CardEditor />} />
+            <Route path="editor/letterhead" element={<LetterheadCanvasEditor />} />
+            <Route path="editor/letterhead/:id" element={<LetterheadCanvasEditor />} />
             <Route path="assets/letterhead/new" element={<LetterheadEditor />} />
             <Route path="assets/letterhead/:id" element={<LetterheadEditor />} />
             <Route path="assets/invoice/new" element={<InvoiceEditor />} />
             <Route path="assets/invoice/:id" element={<InvoiceEditor />} />
             <Route path="org" element={<OrgDashboard />} />
           </Route>
-        </Routes>
-      </AnimatePresence>
+          </Routes>
+        </AnimatePresence>
+      </ErrorBoundary>
     </>
   );
 }
