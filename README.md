@@ -1,7 +1,7 @@
 # BrandOS — Brand Identity Suite
 
 > **AI-powered brand identity management for modern teams.**  
-> Manage brand kits, generate social cards, letterheads, and GST-ready invoices — all from one dashboard. Built with the MERN stack and Google Gemini API.
+> Manage brand kits, generate social cards, letterheads, and GST-ready invoices — all from one dashboard. Built with the MERN stack and Hugging Face AI, with Gemini fallback support.
 
 ---
 
@@ -50,7 +50,7 @@
 | **Frontend** | React 18, React Router v6, Fabric.js 5, Vite |
 | **Backend** | Node.js, Express.js |
 | **Database** | MongoDB Atlas (Mongoose ODM) |
-| **AI Engine** | Google Gemini 1.5 Flash (vision-based color extraction) |
+| **AI Engine** | Hugging Face Inference API for card generation, Google Gemini fallback |
 | **Authentication** | JWT (jsonwebtoken + bcryptjs) |
 | **File Storage** | Cloudinary (logo uploads, multer) |
 | **Rendering** | Puppeteer (HTML → PNG / PDF) |
@@ -96,7 +96,8 @@ BrandOS/
 - Node.js v18+
 - MongoDB Atlas account (free tier)
 - Cloudinary account (free tier)
-- Google Gemini API key
+- Hugging Face API token
+- Google Gemini API key (fallback)
 
 ### Step-by-step
 
@@ -111,7 +112,8 @@ npm install --legacy-peer-deps
 cp .env.example .env   # Edit .env with your credentials
 
 # Edit server/.env and fill in:
-#   MONGO_URI, JWT_SECRET, CLOUDINARY_*, GEMINI_API_KEY
+#   MONGO_URI, JWT_SECRET, CLOUDINARY_*, HUGGING_FACE_API_KEY
+#   Optional: HUGGING_FACE_MODEL, GEMINI_API_KEY, GEMINI_MODEL
 
 npm run dev            # Server starts at http://localhost:5000
 
@@ -135,7 +137,16 @@ Open **http://localhost:5173** → Sign up → Create a Brand Kit → Generate a
 | `CLOUDINARY_CLOUD_NAME` | Cloudinary cloud name |
 | `CLOUDINARY_API_KEY` | Cloudinary API key |
 | `CLOUDINARY_API_SECRET` | Cloudinary API secret |
-| `GEMINI_API_KEY` | Google Gemini API key |
+| `HUGGING_FACE_API_KEY` | Hugging Face API token for card generation |
+| `HUGGING_FACE_MODEL` | Hugging Face instruct model name (default: `Qwen/Qwen2.5-7B-Instruct`) |
+| `GEMINI_API_KEY` | Google Gemini API key fallback |
+| `GEMINI_MODEL` | Gemini model name fallback |
+| `SMTP_HOST` / `SMTP_PORT` | SMTP server and port for invoice reminders and invites |
+| `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | SMTP credentials and sender |
+| `CRON_SECRET` | Secret used to authorize scheduled recurring-invoice generation |
+| `REDIS_URL` | Optional Redis cache; the app also works without it |
+| `GOOGLE_CLIENT_ID` | Google OAuth Web client ID |
+| `SENTRY_DSN` | Optional Sentry DSN for 5xx error reporting |
 
 ---
 
@@ -168,7 +179,7 @@ Open **http://localhost:5173** → Sign up → Create a Brand Kit → Generate a
 
 ## 🧠 AI Auto Color Extraction
 
-The "AI Auto-Detect Colors" button in Brand Kit editor sends your logo URL to **Google Gemini 1.5 Flash**, which analyzes the image and returns the 5 most dominant hex colors.
+The "AI Auto-Detect Colors" button in Brand Kit editor sends your logo URL to **Google Gemini 1.5 Flash**, which analyzes the image and returns the 5 most dominant hex colors. Card generation now prefers the Hugging Face API token when present and falls back to Gemini automatically.
 
 **Flow:** Upload logo → Click "🤖 AI Auto-Detect" → Gemini extracts palette → Colors applied to kit.
 

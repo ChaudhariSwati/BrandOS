@@ -37,13 +37,30 @@ const {
   check2FARequired,
 } = require('../middleware/authMiddleware');
 const { authLimiter } = require('../middleware/rateLimiter');
+const { z } = require('zod');
+const { validateBody } = require('../middleware/validationMiddleware');
+
+const signupSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()),
+  password: z.string().min(8).max(128),
+  orgName: z.string().trim().max(160).optional(),
+});
+const loginSchema = z.object({
+  email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()),
+  password: z.string().min(1).max(128),
+  rememberMe: z.boolean().optional(),
+});
+const googleSchema = z.object({
+  credential: z.string().min(1).max(5000),
+}).passthrough();
 
 // ─── Email/Password Auth ────────────────────────────────────────────────
-router.post('/signup', authLimiter, signup);
-router.post('/login', authLimiter, login);
+router.post('/signup', authLimiter, validateBody(signupSchema), signup);
+router.post('/login', authLimiter, validateBody(loginSchema), login);
 
 // ─── Google OAuth ───────────────────────────────────────────────────────
-router.post('/google', googleAuth);
+router.post('/google', authLimiter, validateBody(googleSchema), googleAuth);
 
 // ─── Token Management ───────────────────────────────────────────────────
 router.post('/refresh', authLimiter, refresh);

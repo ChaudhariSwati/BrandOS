@@ -22,6 +22,21 @@ const organizationSchema = new mongoose.Schema(
       ref: 'BrandKit',
       default: null,
     },
+    sellerStateCode: {
+      type: String,
+      default: '',
+    },
+    sellerGstin: {
+      type: String,
+      default: '',
+      uppercase: true,
+      trim: true,
+    },
+    sellerUpiId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
   },
   { timestamps: true }
 );

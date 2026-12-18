@@ -60,6 +60,9 @@ async function seed() {
     name: 'Acme Corp',
     owner: user._id,
     tier: 'pro',
+    sellerStateCode: '27',
+    sellerGstin: '27AAAAA0000A1Z5',
+    sellerUpiId: 'acme@okaxis',
   });
 
   user.org = org._id;
@@ -99,7 +102,13 @@ async function seed() {
     name: 'Invoice #001',
     data: {
       invoiceData: {
-        gstin: '22AAAAA0000A1Z5',
+        gstin: '27AAAAA0000A1Z5',
+        supplierGstin: '27AAAAA0000A1Z5',
+        supplierName: 'Acme Corp',
+        sellerUpiId: 'acme@okaxis',
+        supplierStateCode: '27',
+        placeOfSupplyCode: '27',
+        gstRate: 18,
         hsnCodes: '8471',
         isGstEnabled: true,
         lineItems: [

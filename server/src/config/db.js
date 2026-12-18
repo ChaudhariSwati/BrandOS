@@ -89,6 +89,9 @@ async function seedDemoData() {
     name: 'Acme Corp',
     owner: user._id,
     tier: 'pro',
+    sellerStateCode: '27',
+    sellerGstin: '27AAAAA0000A1Z5',
+    sellerUpiId: 'acme@okaxis',
   });
 
   user.org = org._id;
@@ -113,7 +116,9 @@ async function seedDemoData() {
       ] }, createdBy: user._id });
 
   await Asset.create({ org: org._id, brandKit: kit._id, type: 'invoice', name: 'Invoice #001',
-    data: { invoiceData: { gstin: '22AAAAA0000A1Z5', hsnCodes: '8471', isGstEnabled: true,
+    data: { invoiceData: { gstin: '27AAAAA0000A1Z5', supplierGstin: '27AAAAA0000A1Z5',
+      supplierName: 'Acme Corp', sellerUpiId: 'acme@okaxis',
+      supplierStateCode: '27', placeOfSupplyCode: '27', gstRate: 18, hsnCodes: '8471', isGstEnabled: true,
       lineItems: [
         { description: 'Website Design', quantity: 1, rate: 25000 },
         { description: 'Logo Design', quantity: 2, rate: 5000 },

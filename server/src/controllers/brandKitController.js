@@ -22,8 +22,9 @@ const upload = multer({
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const allowed = ['.jpg', '.jpeg', '.png', '.svg', '.webp'];
+    const allowedMimeTypes = ['image/jpeg', 'image/png', 'image/svg+xml', 'image/webp'];
     const ext = path.extname(file.originalname).toLowerCase();
-    if (allowed.includes(ext)) return cb(null, true);
+    if (allowed.includes(ext) && allowedMimeTypes.includes(file.mimetype)) return cb(null, true);
     cb(new Error('Only jpg, png, svg, webp files are allowed'));
   },
 }).single('logo');

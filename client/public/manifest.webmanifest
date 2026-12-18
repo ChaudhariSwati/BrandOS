@@ -1,0 +1,17 @@
+{
+  "name": "BrandOS",
+  "short_name": "BrandOS",
+  "description": "Business operations and branded document platform for Indian SMEs",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fafafa",
+  "theme_color": "#ff4d4d",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

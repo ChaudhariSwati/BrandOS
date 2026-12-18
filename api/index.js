@@ -11,7 +11,19 @@ dotenv.config();
 
 const app = express();
 const NODE_ENV = process.env.NODE_ENV || 'development';
-const CLIENT_URL = process.env.CLIENT_URL || '*';
+const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:5173';
+
+// Same allow-list as server/src/index.js — must echo the actual client origin,
+// NOT '*' (which is invalid alongside credentials:true and would break the
+// refresh-token cookie and Google sign-in on a Vercel-hosted API).
+const allowedOrigins = [
+  CLIENT_URL,
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:3000',
+  /^https:\/\/brand-os-bnj3-.*\.vercel\.app$/,
+  /^https:\/\/.*\.vercel\.app$/,
+];
 
 app.set('trust proxy', 1);
 
@@ -30,7 +42,14 @@ app.use(helmet({
 }));
 
 app.use(cors({
-  origin: [CLIENT_URL, ...(NODE_ENV === 'development' ? ['http://localhost:5173', 'http://127.0.0.1:5173'] : [])],
+  origin: function (origin, callback) {
+    if (!origin) return callback(null, true);
+    const allowed = allowedOrigins.some(function (o) {
+      if (o instanceof RegExp) return o.test(origin);
+      return o === origin;
+    });
+    return callback(null, allowed); // allowed=false → CORS blocks the origin
+  },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization'],
@@ -64,6 +83,7 @@ app.use('/api/auth', require('../server/src/routes/authRoutes'));
 app.use('/api/orgs', require('../server/src/routes/orgRoutes'));
 app.use('/api/brandkits', require('../server/src/routes/brandKitRoutes'));
 app.use('/api/assets', require('../server/src/routes/assetRoutes'));
+app.use('/api/cron', require('../server/src/routes/cronRoutes'));
 app.use('/api/export', require('../server/src/routes/exportRoutes'));
 app.use('/api/demo', require('../server/src/routes/demoRoutes'));
 

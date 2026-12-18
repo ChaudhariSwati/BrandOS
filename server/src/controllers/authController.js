@@ -30,6 +30,20 @@ function getGoogleClient() {
   return googleClient;
 }
 
+// Fetch Google's signing certificates during startup so the first login does
+// not pay the certificate-discovery network cost.
+async function warmGoogleAuth() {
+  const client = getGoogleClient();
+  if (!client) return;
+
+  try {
+    await client.getFederatedSignonCertsAsync();
+    console.log('[Google Auth] Signing certificates warmed');
+  } catch (err) {
+    console.warn('[Google Auth] Certificate warmup failed; first login will retry:', err.message);
+  }
+}
+
 // POST /api/auth/signup
 const signup = async (req, res) => {
   if (!isDbConnected()) {
@@ -299,8 +313,8 @@ const googleAuth = async (req, res) => {
   const accessToken = generateAccessToken(user);
   const { refreshToken } = generateRefreshToken(user);
 
-  // Invalidate any cached profile for this user
-  await cache.del(cache.key('user', user._id.toString()));
+  // Cache invalidation is best-effort and must not delay the auth response.
+  cache.del(cache.key('user', user._id.toString())).catch(() => {});
 
   // Set refresh token as HTTP-only cookie
   res.cookie('refreshToken', refreshToken, {
@@ -322,4 +336,4 @@ const googleAuth = async (req, res) => {
   });
 };
 
-module.exports = { signup, login, googleAuth, refresh, logout, getMe };
+module.exports = { signup, login, googleAuth, refresh, logout, getMe, warmGoogleAuth };

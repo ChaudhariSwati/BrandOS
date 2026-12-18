@@ -25,6 +25,9 @@ const DEMO_ORG = {
   owner: DEMO_USER._id,
   tier: 'pro',
   activeBrandKit: '507f1f77bcf86cd799439013',
+  sellerStateCode: '27',
+  sellerGstin: '27AAAAA0000A1Z5',
+  sellerUpiId: 'acme@okaxis',
 };
 
 const DEMO_KIT = {
@@ -83,7 +86,13 @@ let demoAssets = [
     name: 'Invoice #001',
     data: {
       invoiceData: {
-        gstin: '22AAAAA0000A1Z5',
+        gstin: '27AAAAA0000A1Z5',
+        supplierGstin: '27AAAAA0000A1Z5',
+        supplierName: 'Acme Corp',
+        sellerUpiId: 'acme@okaxis',
+        supplierStateCode: '27',
+        placeOfSupplyCode: '27',
+        gstRate: 18,
         hsnCodes: '8471',
         isGstEnabled: true,
         lineItems: [
@@ -115,6 +124,41 @@ let demoAssets = [
   },
 ];
 
+let demoHrDocuments = [];
+let demoHrDocumentSequence = 0;
+let demoAssetSequence = 0;
+const demoInvoiceSequences = new Map();
+const demoCreditNoteSequences = new Map();
+let demoWorkflowSequence = 0;
+let demoAuditSequence = 0;
+let demoWarehouses = [
+  { _id: '507f1f77bcf86cd799439018', org: DEMO_ORG._id, name: 'Main Warehouse', code: 'MAIN', address: 'Mumbai', active: true },
+];
+let demoInventoryProducts = [
+  { _id: '507f1f77bcf86cd799439019', org: DEMO_ORG._id, name: 'Packing Boxes', sku: 'BOX-001', hsnCode: '4819', unit: 'pcs', reorderLevel: 20, costPrice: 8, salePrice: 12, active: true },
+];
+let demoInventoryBalances = {
+  '507f1f77bcf86cd799439019:507f1f77bcf86cd799439018': 50,
+};
+let demoParties = [
+  {
+    _id: '507f1f77bcf86cd799439020',
+    org: DEMO_ORG._id,
+    type: 'customer',
+    name: 'Acme Retail',
+    email: 'accounts@acmeretail.example',
+    phone: '+91 98765 43210',
+    gstin: '27AAAAA0000A1Z5',
+    billingAddress: 'Mumbai',
+    shippingAddress: 'Mumbai',
+    notes: 'Key customer',
+    active: true,
+  },
+];
+let demoLedgerEntries = [];
+let demoWorkflows = [];
+let demoWorkflowAudit = [];
+
 // ─── Getters ────────────────────────────────────────────────────────────
 
 function getDemoUser() {
@@ -123,6 +167,27 @@ function getDemoUser() {
 
 function getDemoOrg() {
   return { ...DEMO_ORG };
+}
+
+function updateDemoOrg(data) {
+  if (data && data.name) DEMO_ORG.name = data.name;
+  if (data && data.tier) DEMO_ORG.tier = data.tier;
+  if (data && data.sellerStateCode !== undefined) DEMO_ORG.sellerStateCode = data.sellerStateCode;
+  if (data && data.sellerGstin !== undefined) DEMO_ORG.sellerGstin = data.sellerGstin;
+  if (data && data.sellerUpiId !== undefined) DEMO_ORG.sellerUpiId = data.sellerUpiId;
+  return getDemoOrg();
+}
+
+function nextDemoInvoiceNumber(year) {
+  const sequence = (demoInvoiceSequences.get(year) || 0) + 1;
+  demoInvoiceSequences.set(year, sequence);
+  return `INV-${year}-${String((year + 1) % 100).padStart(2, '0')}-${String(sequence).padStart(5, '0')}`;
+}
+
+function nextDemoCreditNoteNumber(year) {
+  const sequence = (demoCreditNoteSequences.get(year) || 0) + 1;
+  demoCreditNoteSequences.set(year, sequence);
+  return `CN-${year}-${String((year + 1) % 100).padStart(2, '0')}-${String(sequence).padStart(5, '0')}`;
 }
 
 function getDemoMembers() {
@@ -203,12 +268,13 @@ function deleteDemoBrandKit(id) {
 function createDemoAsset(data) {
   const now = demoTimestamp(0);
   const asset = {
-    _id: 'demo-' + Date.now(),
+    _id: `demo-asset-${Date.now()}-${++demoAssetSequence}`,
     org: DEMO_ORG._id,
     brandKit: { ...DEMO_KIT, _id: (data && data.brandKit) || DEMO_KIT._id },
     type: (data && data.type) || 'card',
     name: (data && data.name) || 'Untitled Asset',
     data: (data && data.data) || {},
+    ...(data && data.creditNoteSource ? { creditNoteSource: data.creditNoteSource } : {}),
     exportUrl: '',
     createdBy: { _id: DEMO_USER._id, name: 'Demo User' },
     createdAt: now,
@@ -227,6 +293,7 @@ function updateDemoAsset(id, data) {
     name: (data && data.name !== undefined) ? data.name : existing.name,
     type: (data && data.type) || existing.type,
     data: (data && data.data !== undefined) ? data.data : existing.data,
+    exportUrl: (data && data.data !== undefined) ? '' : existing.exportUrl,
     updatedAt: demoTimestamp(0),
   };
   // Preserve brandKit if not changing
@@ -241,6 +308,59 @@ function deleteDemoAsset(id) {
   const idx = demoAssets.findIndex((a) => a._id === id);
   if (idx === -1) return false;
   demoAssets.splice(idx, 1);
+  return true;
+}
+
+function getDemoHRDocuments(orgId) {
+  return demoHrDocuments
+    .filter((document) => document.org === orgId)
+    .map((document) => ({ ...document, fields: { ...document.fields }, brandKit: { ...document.brandKit } }));
+}
+
+function findDemoHRDocument(id, orgId) {
+  const document = demoHrDocuments.find((item) => item._id === id && item.org === orgId);
+  return document
+    ? { ...document, fields: { ...document.fields }, brandKit: { ...document.brandKit } }
+    : null;
+}
+
+function createDemoHRDocument(data) {
+  const now = demoTimestamp(0);
+  const document = {
+    _id: `demo-hrdoc-${Date.now()}-${++demoHrDocumentSequence}`,
+    org: DEMO_ORG._id,
+    brandKit: { ...data.brandKit },
+    type: data.type,
+    title: data.title,
+    fields: { ...data.fields },
+    body: data.body,
+    createdBy: { _id: DEMO_USER._id, name: DEMO_USER.name },
+    createdAt: now,
+    updatedAt: now,
+  };
+  demoHrDocuments.push(document);
+  return findDemoHRDocument(document._id, DEMO_ORG._id);
+}
+
+function updateDemoHRDocument(id, orgId, data) {
+  const index = demoHrDocuments.findIndex((document) => document._id === id && document.org === orgId);
+  if (index === -1) return null;
+  const existing = demoHrDocuments[index];
+  demoHrDocuments[index] = {
+    ...existing,
+    brandKit: data.brandKit ? { ...data.brandKit } : existing.brandKit,
+    title: data.title,
+    fields: { ...data.fields },
+    body: data.body,
+    updatedAt: demoTimestamp(0),
+  };
+  return findDemoHRDocument(id, orgId);
+}
+
+function deleteDemoHRDocument(id, orgId) {
+  const index = demoHrDocuments.findIndex((document) => document._id === id && document.org === orgId);
+  if (index === -1) return false;
+  demoHrDocuments.splice(index, 1);
   return true;
 }
 
@@ -269,11 +389,216 @@ function addDemoMember(data) {
     _id: 'demo-member-' + Date.now(),
     name: (data && data.name) || 'New Member',
     email: (data && data.email) || '',
-    role: 'member',
+    role: ['admin', 'member', 'viewer'].includes(data?.role) ? data.role : 'member',
     createdAt: demoTimestamp(0),
   };
   demoMembers.push(member);
   return { ...member };
+}
+
+function getDemoInventory(orgId) {
+  const warehouses = demoWarehouses.filter((warehouse) => warehouse.org === orgId).map((warehouse) => ({ ...warehouse }));
+  const products = demoInventoryProducts
+    .filter((product) => product.org === orgId)
+    .map((product) => {
+      const stockByWarehouse = warehouses.map((warehouse) => ({
+        warehouseId: warehouse._id,
+        quantity: demoInventoryBalances[`${product._id}:${warehouse._id}`] || 0,
+      }));
+      const quantity = stockByWarehouse.reduce((sum, row) => sum + row.quantity, 0);
+      return { ...product, quantity, stockByWarehouse, lowStock: quantity <= product.reorderLevel };
+    });
+  return { warehouses, products };
+}
+
+function createDemoWarehouse(data) {
+  if (demoWarehouses.some((warehouse) => warehouse.org === DEMO_ORG._id && warehouse.code === data.code)) {
+    const error = new Error('A warehouse with this code already exists.');
+    error.code = 11000;
+    throw error;
+  }
+  const warehouse = { _id: `demo-wh-${Date.now()}`, org: DEMO_ORG._id, ...data };
+  demoWarehouses.push(warehouse);
+  return { ...warehouse };
+}
+
+function createDemoInventoryProduct(data) {
+  if (demoInventoryProducts.some((product) => product.org === DEMO_ORG._id && product.sku === data.sku)) {
+    const error = new Error('A product with this SKU already exists.');
+    error.code = 11000;
+    throw error;
+  }
+  const product = { _id: `demo-pr-${Date.now()}`, org: DEMO_ORG._id, ...data };
+  demoInventoryProducts.push(product);
+  return { ...product };
+}
+
+function updateDemoInventoryProduct(id, data) {
+  const index = demoInventoryProducts.findIndex((product) => product._id === id && product.org === DEMO_ORG._id);
+  if (index === -1) return null;
+  if (demoInventoryProducts.some((product, productIndex) => productIndex !== index && product.org === DEMO_ORG._id && product.sku === data.sku)) {
+    const error = new Error('A product with this SKU already exists.');
+    error.code = 11000;
+    throw error;
+  }
+  demoInventoryProducts[index] = { ...demoInventoryProducts[index], ...data };
+  return { ...demoInventoryProducts[index] };
+}
+
+function recordDemoInventoryMovement(productId, warehouseId, data) {
+  const product = demoInventoryProducts.find((item) => item._id === productId && item.org === DEMO_ORG._id);
+  const warehouse = demoWarehouses.find((item) => item._id === warehouseId && item.org === DEMO_ORG._id);
+  if (!product || !warehouse) return { error: 'Product or warehouse not found.', status: 404 };
+  const key = `${productId}:${warehouseId}`;
+  const previousBalance = demoInventoryBalances[key] || 0;
+  const balanceAfter = data.type === 'adjustment'
+    ? data.quantity
+    : previousBalance + (data.type === 'out' ? -data.quantity : data.quantity);
+  if (balanceAfter < 0) return { error: 'Stock movement would make warehouse stock negative.', status: 409 };
+  demoInventoryBalances[key] = balanceAfter;
+  return {
+    value: {
+      _id: `demo-mv-${Date.now()}`,
+      org: DEMO_ORG._id,
+      product: productId,
+      warehouse: warehouseId,
+      ...data,
+      balanceAfter,
+      createdAt: demoTimestamp(0),
+    },
+  };
+}
+
+function getDemoParties() {
+  return demoParties.filter((party) => party.org === DEMO_ORG._id).map((party) => ({ ...party }));
+}
+
+function findDemoParty(id) {
+  return demoParties.find((party) => party._id === id && party.org === DEMO_ORG._id) || null;
+}
+
+function createDemoParty(data) {
+  const party = { _id: `demo-party-${Date.now()}`, org: DEMO_ORG._id, ...data };
+  demoParties.push(party);
+  return { ...party };
+}
+
+function updateDemoParty(id, data) {
+  const index = demoParties.findIndex((party) => party._id === id && party.org === DEMO_ORG._id);
+  if (index === -1) return null;
+  demoParties[index] = { ...demoParties[index], ...data };
+  return { ...demoParties[index] };
+}
+
+function getDemoLedger(partyId) {
+  return demoLedgerEntries
+    .filter((entry) => entry.party === partyId && entry.org === DEMO_ORG._id)
+    .map((entry) => ({ ...entry }))
+    .sort((a, b) => new Date(b.entryDate) - new Date(a.entryDate));
+}
+
+function createDemoLedgerEntry(partyId, data) {
+  const entry = {
+    _id: `demo-ledger-${Date.now()}`,
+    org: DEMO_ORG._id,
+    party: partyId,
+    ...data,
+  };
+  demoLedgerEntries.push(entry);
+  return { ...entry };
+}
+
+function getDemoPartyDocuments(partyId) {
+  return demoAssets.filter((asset) => {
+    const invoiceParty = asset.data?.invoiceData?.partyId;
+    const quoteParty = asset.data?.quoteData?.partyId;
+    const poParty = asset.data?.purchaseOrder?.partyId;
+    const challanParty = asset.data?.deliveryChallan?.partyId;
+    return [invoiceParty, quoteParty, poParty, challanParty].includes(partyId);
+  }).map((asset) => ({ _id: asset._id, name: asset.name, type: asset.type, updatedAt: asset.updatedAt, createdAt: asset.createdAt }));
+}
+
+function getDemoWorkflows() {
+  return {
+    rules: demoWorkflows.map((rule) => ({ ...rule })),
+    audit: demoWorkflowAudit.map((entry) => ({ ...entry })).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)),
+  };
+}
+
+function createDemoWorkflow(data) {
+  demoWorkflowSequence += 1;
+  const rule = {
+    _id: `demo-workflow-${Date.now()}-${demoWorkflowSequence}`,
+    org: DEMO_ORG._id,
+    ...data,
+    createdAt: demoTimestamp(0),
+    updatedAt: demoTimestamp(0),
+  };
+  demoWorkflows.push(rule);
+  demoAuditSequence += 1;
+  demoWorkflowAudit.push({
+    _id: `demo-audit-${Date.now()}-${demoAuditSequence}`,
+    org: DEMO_ORG._id,
+    rule: rule._id,
+    action: 'workflow.created',
+    subjectType: 'workflow',
+    subjectId: rule._id,
+    result: 'success',
+    message: `Created workflow rule "${rule.name}".`,
+    createdAt: demoTimestamp(0),
+  });
+  return { ...rule };
+}
+
+function updateDemoWorkflow(id, data) {
+  const index = demoWorkflows.findIndex((rule) => rule._id === id);
+  if (index === -1) return null;
+  demoWorkflows[index] = { ...demoWorkflows[index], ...data, updatedAt: demoTimestamp(0) };
+  demoAuditSequence += 1;
+  demoWorkflowAudit.push({
+    _id: `demo-audit-${Date.now()}-${demoAuditSequence}`,
+    org: DEMO_ORG._id,
+    rule: id,
+    action: 'workflow.updated',
+    subjectType: 'workflow',
+    subjectId: id,
+    result: 'success',
+    message: `Updated workflow rule "${demoWorkflows[index].name}".`,
+    createdAt: demoTimestamp(0),
+  });
+  return { ...demoWorkflows[index] };
+}
+
+function runDemoWorkflow(id, subjectId) {
+  const rule = demoWorkflows.find((item) => item._id === id);
+  if (!rule) return { error: 'Workflow rule not found.', status: 404 };
+  if (!rule.enabled || rule.status !== 'active') return { error: 'Workflow rule is paused.', status: 409 };
+  const pending = rule.action.requireApproval;
+  demoAuditSequence += 1;
+  const audit = {
+    _id: `demo-audit-${Date.now()}-${demoAuditSequence}`,
+    org: DEMO_ORG._id,
+    rule: id,
+    action: pending ? 'workflow.approval_requested' : 'workflow.executed',
+    subjectType: rule.trigger.type,
+    subjectId: typeof subjectId === 'string' ? subjectId : '',
+    result: pending ? 'pending_approval' : 'success',
+    message: pending
+      ? `Approval required for ${rule.action.type} from ${rule.trigger.type}.`
+      : `Executed ${rule.action.type} from ${rule.trigger.type}.`,
+    createdAt: demoTimestamp(0),
+  };
+  demoWorkflowAudit.push(audit);
+  return { pending, ruleId: id, auditId: audit._id, message: audit.message };
+}
+
+function approveDemoWorkflow(auditId) {
+  const audit = demoWorkflowAudit.find((item) => item._id === auditId);
+  if (!audit || audit.result !== 'pending_approval') return { error: 'Pending workflow approval not found.', status: 404 };
+  audit.result = 'success';
+  audit.action = 'workflow.approved';
+  audit.message = 'Pending workflow action approved and executed.';
+  return { approved: true, audit: { ...audit } };
 }
 
 module.exports = {
@@ -282,11 +607,19 @@ module.exports = {
   DEMO_KIT,
   getDemoUser,
   getDemoOrg,
+  updateDemoOrg,
+  nextDemoInvoiceNumber,
+  nextDemoCreditNoteNumber,
   getDemoMembers,
   getDemoBrandKits,
   findDemoBrandKit,
   getDemoAssets,
   findDemoAsset,
+  getDemoHRDocuments,
+  findDemoHRDocument,
+  createDemoHRDocument,
+  updateDemoHRDocument,
+  deleteDemoHRDocument,
   createDemoBrandKit,
   updateDemoBrandKit,
   deleteDemoBrandKit,
@@ -296,5 +629,22 @@ module.exports = {
   setActiveDemoKit,
   getDemoStats,
   addDemoMember,
+  getDemoInventory,
+  createDemoWarehouse,
+  createDemoInventoryProduct,
+  updateDemoInventoryProduct,
+  recordDemoInventoryMovement,
+  getDemoParties,
+  findDemoParty,
+  createDemoParty,
+  updateDemoParty,
+  getDemoLedger,
+  createDemoLedgerEntry,
+  getDemoPartyDocuments,
+  getDemoWorkflows,
+  createDemoWorkflow,
+  updateDemoWorkflow,
+  runDemoWorkflow,
+  approveDemoWorkflow,
 };
 

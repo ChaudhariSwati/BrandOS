@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { getCurrentOrg, updateOrg, getMembers, addMember, getStats } from '../api/orgs';
+import { getCurrentOrg, updateOrg, getMembers, inviteMember, getInvites, revokeInvite, updateMemberRole, getStats } from '../api/orgs';
+import { INDIAN_STATES } from '../data/indiaStates';
 
 export default function OrgDashboard() {
   const { user } = useAuth();
@@ -8,9 +9,12 @@ export default function OrgDashboard() {
   const [members, setMembers] = useState([]);
   const [stats, setStats] = useState(null);
   const [orgName, setOrgName] = useState('');
+  const [sellerStateCode, setSellerStateCode] = useState('');
+  const [sellerGstin, setSellerGstin] = useState('');
+  const [sellerUpiId, setSellerUpiId] = useState('');
   const [newEmail, setNewEmail] = useState('');
-  const [newName, setNewName] = useState('');
-  const [newPw, setNewPw] = useState('');
+  const [newRole, setNewRole] = useState('member');
+  const [invites, setInvites] = useState([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
@@ -19,15 +23,19 @@ export default function OrgDashboard() {
     getCurrentOrg().then(({ data }) => {
       setOrg(data);
       setOrgName(data.name);
+      setSellerStateCode(data.sellerStateCode || '');
+      setSellerGstin(data.sellerGstin || '');
+      setSellerUpiId(data.sellerUpiId || '');
     });
     getMembers().then(({ data }) => setMembers(data));
+    getInvites().then(({ data }) => setInvites(data)).catch(() => setInvites([]));
     getStats().then(({ data }) => setStats(data));
   }, []);
 
   const handleUpdateOrg = async () => {
     setSaving(true); setError('');
     try {
-      const { data } = await updateOrg({ name: orgName });
+      const { data } = await updateOrg({ name: orgName, sellerStateCode, sellerGstin, sellerUpiId });
       setOrg(data);
       setMsg('Organization updated');
     } catch (err) {
@@ -39,9 +47,11 @@ export default function OrgDashboard() {
     e.preventDefault();
     setError(''); setMsg('');
     try {
-      await addMember({ email: newEmail, name: newName, password: newPw });
-      setNewEmail(''); setNewName(''); setNewPw('');
-      setMsg('Member added');
+      await inviteMember({ email: newEmail, role: newRole });
+      setNewEmail('');
+      setMsg('Email invite sent');
+      const { data: pendingInvites } = await getInvites();
+      setInvites(pendingInvites);
       const { data } = await getMembers();
       setMembers(data);
     } catch (err) {
@@ -64,6 +74,21 @@ export default function OrgDashboard() {
           <div className="form-group">
             <label className="form-label">Organization Name</label>
             <input className="form-input" value={orgName} onChange={(e) => setOrgName(e.target.value)} />
+          </div>
+          <div className="form-group">
+            <label className="form-label" htmlFor="seller-state">Registered state</label>
+            <select id="seller-state" className="form-input" value={sellerStateCode} onChange={(e) => setSellerStateCode(e.target.value)}>
+              <option value="">Select state</option>
+              {INDIAN_STATES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+            </select>
+          </div>
+          <div className="form-group">
+            <label className="form-label" htmlFor="seller-gstin">Organization GSTIN</label>
+            <input id="seller-gstin" className="form-input" value={sellerGstin} onChange={(e) => setSellerGstin(e.target.value.toUpperCase())} placeholder="27AAAAA0000A1Z5" maxLength={15} />
+          </div>
+          <div className="form-group">
+            <label className="form-label" htmlFor="seller-upi-id">UPI ID for invoice payments</label>
+            <input id="seller-upi-id" className="form-input" value={sellerUpiId} onChange={(e) => setSellerUpiId(e.target.value.trim())} placeholder="business@bank" maxLength={320} />
           </div>
           <button className="btn btn-primary" onClick={handleUpdateOrg} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
         </div>
@@ -92,10 +117,9 @@ export default function OrgDashboard() {
         <div className="card-header"><h3 className="card-title">Team Members ({members.length})</h3></div>
         {user?.role === 'owner' && (
           <form onSubmit={handleAddMember} className="flex gap-8" style={{ marginBottom: 16, flexWrap: 'wrap' }}>
-            <input className="form-input" style={{ width: 180 }} placeholder="Name" value={newName} onChange={(e) => setNewName(e.target.value)} required />
-            <input className="form-input" style={{ width: 200 }} type="email" placeholder="Email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} required />
-            <input className="form-input" style={{ width: 160 }} type="password" placeholder="Password" value={newPw} onChange={(e) => setNewPw(e.target.value)} required minLength={6} />
-            <button className="btn btn-primary">Add Member</button>
+            <input className="form-input" style={{ width: 220 }} type="email" placeholder="Invitee email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} required />
+            <select className="form-input" style={{ width: 140 }} value={newRole} onChange={(e) => setNewRole(e.target.value)}><option value="admin">Admin</option><option value="member">Member</option><option value="viewer">Viewer</option></select>
+            <button className="btn btn-primary">Send invite</button>
           </form>
         )}
         <div className="table-wrap">
@@ -113,7 +137,18 @@ export default function OrgDashboard() {
                 <tr key={m._id}>
                   <td><strong>{m.name}</strong></td>
                   <td>{m.email}</td>
-                  <td><span className={`badge ${m.role === 'owner' ? 'badge-owner' : 'badge-member'}`}>{m.role}</span></td>
+                  <td>{m.role === 'owner' || user?.role !== 'owner'
+                    ? <span className={`badge ${m.role === 'owner' ? 'badge-owner' : 'badge-member'}`}>{m.role}</span>
+                    : <select className="form-input" value={m.role} onChange={async (event) => {
+                        try {
+                          await updateMemberRole(m._id, event.target.value);
+                          setMsg('Member role updated');
+                          const { data } = await getMembers();
+                          setMembers(data);
+                        } catch (err) {
+                          setError(err.response?.data?.message || 'Could not update role');
+                        }
+                      }}><option value="admin">Admin</option><option value="member">Member</option><option value="viewer">Viewer</option></select>}</td>
                   <td>{new Date(m.createdAt).toLocaleDateString()}</td>
                 </tr>
               ))}
@@ -121,6 +156,27 @@ export default function OrgDashboard() {
           </table>
         </div>
       </div>
+
+      {user?.role === 'owner' && (
+        <div className="card" style={{ marginTop: 20 }}>
+          <div className="card-header"><h3 className="card-title">Pending invites ({invites.length})</h3></div>
+          {invites.length === 0 ? <p>No pending invitations.</p> : (
+            <div className="table-wrap"><table><thead><tr><th>Email</th><th>Role</th><th>Expires</th><th /></tr></thead><tbody>
+              {invites.map((invite) => (
+                <tr key={invite._id}><td>{invite.email}</td><td><span className="badge">{invite.role}</span></td><td>{new Date(invite.expiresAt).toLocaleDateString()}</td><td><button className="btn btn-sm btn-danger" onClick={async () => {
+                  try {
+                    await revokeInvite(invite._id);
+                    setInvites((current) => current.filter((item) => item._id !== invite._id));
+                    setMsg('Invite revoked');
+                  } catch (err) {
+                    setError(err.response?.data?.message || 'Could not revoke invite');
+                  }
+                }}>Revoke</button></td></tr>
+              ))}
+            </tbody></table></div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

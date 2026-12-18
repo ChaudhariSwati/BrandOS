@@ -6,6 +6,10 @@ const PDFDocument = require('pdfkit');
 const cloudinary = require('../config/cloudinary');
 const demoStore = require('../utils/demoStore');
 const { PassThrough } = require('stream');
+const { calculateInvoiceTotals } = require('../utils/gst');
+const { amountInIndianWords } = require('../utils/amountInWords');
+const QRCode = require('qrcode');
+const { createUpiPaymentUri } = require('../utils/upi');
 
 // Helper — send a raw buffer as a downloadable response (used when Cloudinary
 // uploads are unavailable / fail, so Export buttons never return a 500).
@@ -54,7 +58,13 @@ const DEMO_ASSETS = [
     name: 'Invoice #001',
     data: {
       invoiceData: {
-        gstin: '22AAAAA0000A1Z5',
+        gstin: '27AAAAA0000A1Z5',
+        supplierGstin: '27AAAAA0000A1Z5',
+        supplierName: 'Acme Corp',
+        sellerUpiId: 'acme@okaxis',
+        supplierStateCode: '27',
+        placeOfSupplyCode: '27',
+        gstRate: 18,
         hsnCodes: '8471',
         isGstEnabled: true,
         lineItems: [
@@ -92,6 +102,54 @@ async function findAssetForUser(req, assetId) {
     return demoStore.findDemoAsset(assetId);
   }
   return Asset.findOne({ _id: assetId, org: req.orgId }).populate('brandKit');
+}
+
+async function getInvoiceExportData(req, asset) {
+  const data = asset.data || {};
+  if (asset.type !== 'invoice') return data;
+  const invoiceData = data.invoiceData || {};
+  if (Object.prototype.hasOwnProperty.call(invoiceData, 'sellerUpiId')
+    && Object.prototype.hasOwnProperty.call(invoiceData, 'supplierName')) return data;
+
+  let seller = null;
+  if (req.user?.isDemo) {
+    seller = demoStore.getDemoOrg();
+  } else {
+    const mongoose = require('mongoose');
+    if (mongoose.connection.readyState === 1) {
+      seller = await Organization.findById(req.orgId).select('name sellerUpiId').lean();
+    }
+  }
+  return {
+    ...data,
+    invoiceData: {
+      ...invoiceData,
+      supplierName: invoiceData.supplierName || seller?.name || '',
+      sellerUpiId: invoiceData.sellerUpiId || seller?.sellerUpiId || '',
+    },
+  };
+}
+
+function getInvoicePaymentUri(invoiceData) {
+  if (invoiceData.reversedByCreditNote) return null;
+  const totals = calculateInvoiceTotals(invoiceData);
+  const balance = Math.max(0, Math.round((totals.total - (Number(invoiceData.amountPaid) || 0) + Number.EPSILON) * 100) / 100);
+  return createUpiPaymentUri({
+    upiId: invoiceData.sellerUpiId,
+    payeeName: invoiceData.supplierName,
+    amount: balance,
+    invoiceNumber: invoiceData.invoiceNumber,
+  });
+}
+
+function createInvoiceQrBuffer(invoiceData) {
+  const uri = getInvoicePaymentUri(invoiceData);
+  return uri ? QRCode.toBuffer(uri, { type: 'png', errorCorrectionLevel: 'M', width: 180, margin: 1 }) : Promise.resolve(null);
+}
+
+function createInvoiceQrDataUrl(invoiceData) {
+  const uri = getInvoicePaymentUri(invoiceData);
+  return uri ? QRCode.toDataURL(uri, { errorCorrectionLevel: 'M', width: 180, margin: 1 }) : Promise.resolve('');
 }
 
 // Demo assets are plain objects (no .save()) — persist only when it's a real Mongo doc
@@ -181,8 +239,24 @@ function generatePdfBuffer(asset, kit, canvasData, elements) {
       const headingFont = kit?.fonts?.heading || 'Helvetica-Bold';
       const bodyFont = kit?.fonts?.body || 'Helvetica';
 
-      if (asset.type === 'invoice') {
-        buildInvoicePdf(doc, kit, elements, canvasData, bgColor, accentColor, headingFont, bodyFont);
+      if (asset.type === 'invoice' || asset.type === 'credit-note') {
+        const qrBufferPromise = asset.type === 'invoice'
+          ? createInvoiceQrBuffer(canvasData.invoiceData || {})
+          : Promise.resolve(null);
+        qrBufferPromise.then((qrBuffer) => {
+          buildInvoicePdf(doc, kit, elements, canvasData, bgColor, accentColor, headingFont, bodyFont, qrBuffer);
+          doc.end();
+        }).catch((error) => {
+          doc.end();
+          reject(error);
+        });
+        return;
+      } else if (asset.type === 'delivery-challan') {
+        buildDeliveryChallanPdf(doc, kit, canvasData, accentColor, headingFont, bodyFont);
+      } else if (asset.type === 'purchase-order') {
+        buildPurchaseOrderPdf(doc, kit, canvasData, accentColor, headingFont, bodyFont);
+      } else if (asset.type === 'quotation' || asset.type === 'sales-order') {
+        buildQuotationPdf(doc, kit, asset, canvasData, accentColor, headingFont, bodyFont);
       } else if (asset.type === 'letterhead') {
         buildLetterheadPdf(doc, kit, elements, canvasData, bgColor, accentColor, headingFont, bodyFont);
       } else {
@@ -287,15 +361,40 @@ const renderPdf = async (req, res, next) => {
     }
 
     const kit = asset.brandKit;
-    const canvasData = asset.data || {};
+    const canvasData = await getInvoiceExportData(req, asset);
     const elements = canvasData.elements || [];
+
+    if (asset.type === 'quotation' || asset.type === 'sales-order' || asset.type === 'delivery-challan' || asset.type === 'purchase-order') {
+      const pdfBuffer = await generatePdfBuffer(asset, kit, canvasData, elements);
+      let exportUrl = null;
+      if (cloudinary.isConfigured && cloudinary.isConfigured()) {
+        try {
+          exportUrl = await uploadToCloudinary(pdfBuffer, 'exports/pdfs', `${asset.type}-${asset._id}-${Date.now()}`);
+        } catch (uploadErr) {
+          console.warn('Cloudinary upload failed, using direct PDF download:', uploadErr.message);
+        }
+      }
+      if (exportUrl) {
+        asset.exportUrl = exportUrl;
+        await saveAssetIfPossible(asset);
+      }
+      await recordExport(req, asset);
+      return res.json({
+        exportUrl,
+        downloadUrl: exportUrl ? undefined : `/api/export/download/${asset._id}`,
+        assetId: asset._id,
+      });
+    }
 
     let browser;
     try {
       const puppeteer = require('puppeteer');
       let html;
-      if (asset.type === 'invoice') {
-        html = buildInvoiceHtml(kit, elements, canvasData);
+      if (asset.type === 'invoice' || asset.type === 'credit-note') {
+        const qrDataUrl = asset.type === 'invoice'
+          ? await createInvoiceQrDataUrl(canvasData.invoiceData || {})
+          : '';
+        html = buildInvoiceHtml(kit, elements, canvasData, qrDataUrl);
       } else {
         html = buildLetterheadHtml(kit, elements, canvasData);
       }
@@ -418,12 +517,12 @@ const downloadAsset = async (req, res, next) => {
     }
 
     const kit = asset.brandKit;
-    const canvasData = asset.data || {};
+    const canvasData = await getInvoiceExportData(req, asset);
     const elements = canvasData.elements || [];
 
     // If there's already a Cloudinary export URL, proxy it through our server
     // (avoids CORS issues and keeps the Authorization header flow consistent)
-    if (asset.exportUrl && asset.exportUrl.startsWith('https://res.cloudinary.com/')) {
+    if (asset.type !== 'invoice' && asset.exportUrl && asset.exportUrl.startsWith('https://res.cloudinary.com/')) {
       try {
         const https = require('https');
         const safeName = asset.name.replace(/[^a-zA-Z0-9 _-]/g, '');
@@ -549,41 +648,39 @@ function buildLetterheadHtml(kit, elements, data) {
   return `<!DOCTYPE html><html><head><link href="https://fonts.googleapis.com/css2?family=${headingFont.replace(' ', '+')}:wght@400;700&family=${bodyFont.replace(' ', '+')}:wght@400;600&display=swap" rel="stylesheet"><style>*{margin:0;padding:0;box-sizing:border-box;}</style></head><body style="width:1240px;min-height:1754px;background:${bgColor};font-family:${bodyFont},sans-serif;padding:60px;">${bodyContent}</body></html>`;
 }
 
-function buildInvoiceHtml(kit, elements, data) {
+function buildInvoiceHtml(kit, elements, data, qrDataUrl = '') {
   const bgColor = kit.colors?.[0] || '#FFFFFF';
   const accentColor = kit.colors?.[1] || '#333333';
   const headingFont = kit.fonts?.heading || 'Poppins';
   const bodyFont = kit.fonts?.body || 'Inter';
 
   const invoiceData = data.invoiceData || {};
+  const isCreditNote = invoiceData.documentType === 'credit-note';
   const lineItems = invoiceData.lineItems || [];
-  const gstin = invoiceData.gstin || '';
+  const gstin = invoiceData.supplierGstin || invoiceData.gstin || '';
   const hsnCodes = invoiceData.hsnCodes || '';
-  const isGstEnabled = invoiceData.isGstEnabled || false;
-
-  let subtotal = 0;
+  const customerName = invoiceData.customerName || '';
+  const customerEmail = invoiceData.customerEmail || '';
+  const customerAddress = invoiceData.customerAddress || '';
+  const invoiceNumber = invoiceData.invoiceNumber || '';
+  const creditNoteNumber = invoiceData.creditNoteNumber || '';
+  const reversedByCreditNote = invoiceData.reversedByCreditNote || '';
+  const amountPaid = Number(invoiceData.amountPaid) || 0;
+  const paymentStatus = invoiceData.paymentStatus || 'unpaid';
+  const totals = calculateInvoiceTotals(invoiceData);
+  const { subtotal, discount, taxableSubtotal, cgst, sgst, igst, gstRate, taxType, total } = totals;
   let itemsHtml = '';
   lineItems.forEach((item, i) => {
     const amount = (item.quantity || 0) * (item.rate || 0);
-    subtotal += amount;
     itemsHtml += `<tr>
       <td style="padding:8px;border-bottom:1px solid #ddd;text-align:center">${i + 1}</td>
-      <td style="padding:8px;border-bottom:1px solid #ddd">${item.description || ''}</td>
-      ${hsnCodes ? `<td style="padding:8px;border-bottom:1px solid #ddd;text-align:center">${hsnCodes}</td>` : ''}
+      <td style="padding:8px;border-bottom:1px solid #ddd">${escapeHtml(item.description || '')}</td>
+      ${hsnCodes ? `<td style="padding:8px;border-bottom:1px solid #ddd;text-align:center">${escapeHtml(hsnCodes)}</td>` : ''}
       <td style="padding:8px;border-bottom:1px solid #ddd;text-align:center">${item.quantity || 0}</td>
       <td style="padding:8px;border-bottom:1px solid #ddd;text-align:right">₹ ${(item.rate || 0).toFixed(2)}</td>
       <td style="padding:8px;border-bottom:1px solid #ddd;text-align:right">₹ ${amount.toFixed(2)}</td>
     </tr>`;
   });
-
-  let cgst = 0;
-  let sgst = 0;
-  let grandTotal = subtotal;
-  if (isGstEnabled) {
-    cgst = subtotal * 0.09;
-    sgst = subtotal * 0.09;
-    grandTotal = subtotal + cgst + sgst;
-  }
 
   let bodyContent = '';
   for (const el of elements || []) {
@@ -607,8 +704,14 @@ function buildInvoiceHtml(kit, elements, data) {
   position: relative;
 ">
   ${bodyContent}
+  <h1 style="font-size:24px;margin-top:20px;">${isCreditNote ? 'CREDIT NOTE' : 'INVOICE'}</h1>
   <div style="margin-top:40px;">
-    ${isGstEnabled && gstin ? `<p style="font-size:12px;color:#666;margin-bottom:4px;">GSTIN: ${gstin}</p>` : ''}
+    ${isCreditNote
+    ? `<p style="font-size:14px;font-weight:700;margin-bottom:8px;">Credit note number: ${escapeHtml(creditNoteNumber)}</p><p style="font-size:12px;color:#666;">Original invoice: ${escapeHtml(invoiceData.originalInvoiceNumber || '')}</p><p style="font-size:12px;color:#666;">Reason: ${escapeHtml(invoiceData.creditNoteReason || '')}</p><p style="font-size:12px;color:#666;">Credit note date: ${escapeHtml(invoiceData.creditNoteDate || '')}</p>`
+    : (invoiceNumber ? `<p style="font-size:14px;font-weight:700;margin-bottom:8px;">Invoice number: ${escapeHtml(invoiceNumber)}</p>` : '')}
+    ${invoiceData.isGstEnabled !== false && gstin ? `<p style="font-size:12px;color:#666;margin-bottom:4px;">GSTIN: ${escapeHtml(gstin)}</p>` : ''}
+    ${invoiceData.supplierStateCode ? `<p style="font-size:12px;color:#666;">Supplier state code: ${escapeHtml(invoiceData.supplierStateCode)} · Place of supply: ${escapeHtml(invoiceData.placeOfSupplyCode || '')}</p>` : ''}
+    ${customerName || customerEmail || customerAddress ? `<div style="font-size:13px;line-height:1.6;margin:14px 0;"><strong>Bill to: ${escapeHtml(customerName)}</strong><br>${escapeHtml(customerEmail)}<br>${escapeHtml(customerAddress).replace(/\n/g, '<br>')}</div>` : ''}
     <table style="width:100%;border-collapse:collapse;margin-top:20px;">
       <thead>
         <tr style="background:${accentColor};color:#fff;">
@@ -626,11 +729,13 @@ function buildInvoiceHtml(kit, elements, data) {
     </table>
     <div style="margin-top:20px;text-align:right;font-size:16px;">
       <p>Subtotal: ₹ ${subtotal.toFixed(2)}</p>
-      ${isGstEnabled ? `
-        <p>CGST (9%): ₹ ${cgst.toFixed(2)}</p>
-        <p>SGST (9%): ₹ ${sgst.toFixed(2)}</p>
-      ` : ''}
-      <p style="font-size:20px;font-weight:700;margin-top:8px;color:${accentColor};">Total: ₹ ${grandTotal.toFixed(2)}</p>
+      ${discount > 0 ? `<p>Discount (${invoiceData.discountPercent}%): -₹ ${discount.toFixed(2)}</p><p>Taxable amount: ₹ ${taxableSubtotal.toFixed(2)}</p>` : ''}
+      ${taxType === 'igst' ? `<p>IGST (${gstRate}%): ₹ ${igst.toFixed(2)}</p>` : ''}
+      ${taxType === 'cgst-sgst' ? `<p>CGST (${gstRate / 2}%): ₹ ${cgst.toFixed(2)}</p><p>SGST (${gstRate / 2}%): ₹ ${sgst.toFixed(2)}</p>` : ''}
+      ${reversedByCreditNote ? `<p>Reversed by credit note: ${escapeHtml(reversedByCreditNote)}</p>` : (!isCreditNote ? `<p>Payment status: ${escapeHtml(paymentStatus)}</p><p>Amount paid: ₹ ${amountPaid.toFixed(2)}</p><p>Balance due: ₹ ${Math.max(0, total - amountPaid).toFixed(2)}</p>` : '')}
+      ${!isCreditNote && !reversedByCreditNote && qrDataUrl ? `<div style="margin-top:16px;text-align:right;"><img src="${qrDataUrl}" alt="UPI payment QR code" width="120" height="120"><p>Scan with a UPI app to pay</p></div>` : ''}
+      <p style="font-size:20px;font-weight:700;margin-top:8px;color:${accentColor};">${isCreditNote ? 'Total credit' : 'Total'}: ₹ ${total.toFixed(2)}</p>
+      <p style="margin-top:6px;text-align:left;font-size:12px;">Amount in words: ${escapeHtml(amountInIndianWords(total))}</p>
     </div>
   </div>
 </body></html>`;
@@ -642,20 +747,53 @@ function buildInvoiceHtml(kit, elements, data) {
  * Build an invoice PDF using PDFKit.
  * Uses safePdfFont() so custom brand fonts (Poppins/Inter) don't crash PDFKit.
  */
-function buildInvoicePdf(doc, kit, elements, data, bgColor, accentColor, headingFont, bodyFont) {
+function buildInvoicePdf(doc, kit, elements, data, bgColor, accentColor, headingFont, bodyFont, qrBuffer) {
   const invoiceData = data.invoiceData || {};
+  const isCreditNote = invoiceData.documentType === 'credit-note';
   const lineItems = invoiceData.lineItems || [];
-  const gstin = invoiceData.gstin || '';
-  const isGstEnabled = invoiceData.isGstEnabled !== false;
+  const gstin = invoiceData.supplierGstin || invoiceData.gstin || '';
+  const customerName = invoiceData.customerName || '';
+  const customerEmail = invoiceData.customerEmail || '';
+  const customerAddress = invoiceData.customerAddress || '';
+  const invoiceNumber = invoiceData.invoiceNumber || '';
+  const reversedByCreditNote = invoiceData.reversedByCreditNote || '';
+  const amountPaid = Number(invoiceData.amountPaid) || 0;
+  const paymentStatus = invoiceData.paymentStatus || 'unpaid';
+  const totals = calculateInvoiceTotals(invoiceData);
+  const { subtotal, discount, taxableSubtotal, cgst, sgst, igst, gstRate, taxType, total } = totals;
   const hFont = safePdfFont(headingFont, 'Helvetica-Bold');
   const bFont = safePdfFont(bodyFont, 'Helvetica');
 
-  doc.fontSize(24).font(hFont).fillColor('#000').text('INVOICE', { align: 'center' });
+  doc.fontSize(24).font(hFont).fillColor('#000').text(isCreditNote ? 'CREDIT NOTE' : 'INVOICE', { align: 'center' });
   doc.moveDown(0.5);
+  if (isCreditNote) {
+    doc.fontSize(11).font(hFont).fillColor('#444').text(`Credit note number: ${invoiceData.creditNoteNumber || ''}`, { align: 'center' });
+    doc.moveDown(0.3);
+    doc.fontSize(9).font(bFont).fillColor('#666').text(`Original invoice: ${invoiceData.originalInvoiceNumber || ''}`);
+    doc.text(`Reason: ${invoiceData.creditNoteReason || ''}`);
+    doc.text(`Credit note date: ${invoiceData.creditNoteDate || ''}`);
+    doc.moveDown(0.3);
+  } else if (invoiceNumber) {
+    doc.fontSize(11).font(hFont).fillColor('#444').text(`Invoice number: ${invoiceNumber}`, { align: 'center' });
+    doc.moveDown(0.3);
+  }
 
-  if (gstin && isGstEnabled) {
+  if (gstin && invoiceData.isGstEnabled !== false) {
     doc.fontSize(10).font(bFont).fillColor('#666').text(`GSTIN: ${gstin}`, { align: 'center' });
     doc.moveDown(0.3);
+  }
+  if (invoiceData.supplierStateCode) {
+    doc.fontSize(9).font(bFont).fillColor('#666')
+      .text(`Supplier state: ${invoiceData.supplierStateCode}  |  Place of supply: ${invoiceData.placeOfSupplyCode || ''}`);
+    doc.moveDown(0.3);
+  }
+
+  if (customerName || customerEmail || customerAddress) {
+    doc.moveDown(0.5).fontSize(10).font(hFont).fillColor('#222').text('Bill to');
+    doc.fontSize(10).font(bFont).fillColor('#444');
+    if (customerName) doc.text(customerName);
+    if (customerEmail) doc.text(customerEmail);
+    if (customerAddress) doc.text(customerAddress);
   }
 
   doc.moveDown(1);
@@ -670,11 +808,9 @@ function buildInvoicePdf(doc, kit, elements, data, bgColor, accentColor, heading
   });
   doc.moveDown(1);
 
-  let subtotal = 0;
   doc.fontSize(10).font(bFont).fillColor('#000');
   lineItems.forEach((item, i) => {
     const amount = (item.quantity || 0) * (item.rate || 0);
-    subtotal += amount;
     const y = doc.y;
     doc.text(String(i + 1), colX[0], y);
     doc.text(item.description || '', colX[1], y, { width: 160 });
@@ -685,18 +821,252 @@ function buildInvoicePdf(doc, kit, elements, data, bgColor, accentColor, heading
   });
 
   doc.moveDown(1);
-  const cgst = isGstEnabled ? subtotal * 0.09 : 0;
-  const sgst = isGstEnabled ? subtotal * 0.09 : 0;
-  const grandTotal = subtotal + cgst + sgst;
-
   doc.fontSize(11).font(bFont);
   doc.text(`Subtotal: ₹${subtotal.toFixed(2)}`, { align: 'right' });
-  if (isGstEnabled) {
-    doc.text(`CGST (9%): ₹${cgst.toFixed(2)}`, { align: 'right' });
-    doc.text(`SGST (9%): ₹${sgst.toFixed(2)}`, { align: 'right' });
+  if (discount > 0) {
+    doc.text(`Discount (${invoiceData.discountPercent}%): -₹${discount.toFixed(2)}`, { align: 'right' });
+    doc.text(`Taxable amount: ₹${taxableSubtotal.toFixed(2)}`, { align: 'right' });
+  }
+  if (taxType === 'igst') doc.text(`IGST (${gstRate}%): ₹${igst.toFixed(2)}`, { align: 'right' });
+  if (taxType === 'cgst-sgst') {
+    doc.text(`CGST (${gstRate / 2}%): ₹${cgst.toFixed(2)}`, { align: 'right' });
+    doc.text(`SGST (${gstRate / 2}%): ₹${sgst.toFixed(2)}`, { align: 'right' });
+  }
+  if (reversedByCreditNote) {
+    doc.fontSize(10).font(bFont).fillColor('#444')
+      .text(`Reversed by credit note: ${reversedByCreditNote}`, { align: 'right' });
+  } else if (!isCreditNote) {
+    doc.fontSize(10).font(bFont).fillColor('#444');
+    doc.text(`Payment status: ${paymentStatus}`, { align: 'right' });
+    doc.text(`Amount paid: ₹${amountPaid.toFixed(2)}`, { align: 'right' });
+    doc.text(`Balance due: ₹${Math.max(0, total - amountPaid).toFixed(2)}`, { align: 'right' });
+  }
+  if (!isCreditNote && !reversedByCreditNote && qrBuffer) {
+    if (doc.y > doc.page.height - doc.page.margins.bottom - 125) doc.addPage();
+    const qrY = doc.y + 10;
+    doc.image(qrBuffer, 40, qrY, { width: 100, height: 100 });
+    doc.fontSize(9).fillColor('#444').text('Scan with a UPI app to pay the outstanding balance.', 150, qrY + 35, { width: 360 });
+    doc.y = qrY + 110;
   }
   doc.fontSize(16).font(hFont).fillColor(accentColor);
-  doc.text(`Total: ₹${grandTotal.toFixed(2)}`, { align: 'right' });
+  doc.text(`${isCreditNote ? 'Total credit' : 'Total'}: ₹${total.toFixed(2)}`, { align: 'right' });
+  doc.moveDown(0.4).fontSize(9).font(bFont).fillColor('#444')
+    .text(`Amount in words: ${amountInIndianWords(total)}`);
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[character]));
+}
+
+function buildQuotationPdf(doc, kit, asset, data, accentColor, headingFont, bodyFont) {
+  const quote = data.quoteData || {};
+  const hFont = safePdfFont(headingFont, 'Helvetica-Bold');
+  const bFont = safePdfFont(bodyFont, 'Helvetica');
+  const subtotal = (quote.lineItems || []).reduce((sum, item) => sum + item.quantity * item.rate, 0);
+  const discount = subtotal * ((quote.discountPercent || 0) / 100);
+  const total = subtotal - discount;
+  const title = asset.type === 'sales-order' ? 'SALES ORDER' : 'QUOTATION';
+  const formatCurrency = (amount) => `INR ${amount.toFixed(2)}`;
+
+  doc.fontSize(22).font(hFont).fillColor(accentColor).text(title, { align: 'right' });
+  doc.moveDown(0.7);
+  doc.fontSize(12).font(hFont).fillColor('#111').text(kit?.name || 'BrandOS');
+  doc.fontSize(10).font(bFont).fillColor('#444').text(`Customer: ${quote.customerName || ''}`);
+  if (quote.customerEmail) doc.text(`Email: ${quote.customerEmail}`);
+  if (quote.customerAddress) doc.text(`Address: ${quote.customerAddress}`);
+  doc.moveDown(0.5);
+  doc.text(`Date: ${quote.issueDate || ''}`);
+  if (asset.type === 'quotation') doc.text(`Valid until: ${quote.validUntil || ''}`);
+  doc.moveDown(1);
+
+  const columns = { number: 42, description: 76, quantity: 345, rate: 410, amount: 490 };
+  const headerY = doc.y;
+  doc.rect(40, headerY, 515, 22).fill(accentColor);
+  doc.fontSize(9).font(hFont).fillColor('#fff');
+  doc.text('#', columns.number, headerY + 6, { width: 24 });
+  doc.text('Description', columns.description, headerY + 6, { width: 255 });
+  doc.text('Qty', columns.quantity, headerY + 6, { width: 45, align: 'right' });
+  doc.text('Rate', columns.rate, headerY + 6, { width: 65, align: 'right' });
+  doc.text('Amount', columns.amount, headerY + 6, { width: 65, align: 'right' });
+  doc.y = headerY + 30;
+  doc.fontSize(9).font(bFont).fillColor('#111');
+  (quote.lineItems || []).forEach((item, index) => {
+    const rowY = doc.y;
+    doc.text(String(index + 1), columns.number, rowY, { width: 24 });
+    doc.text(item.description, columns.description, rowY, { width: 250 });
+    doc.text(String(item.quantity), columns.quantity, rowY, { width: 45, align: 'right' });
+    doc.text(formatCurrency(item.rate), columns.rate, rowY, { width: 65, align: 'right' });
+    doc.text(formatCurrency(item.quantity * item.rate), columns.amount, rowY, { width: 65, align: 'right' });
+    doc.moveDown(1.5);
+    doc.moveTo(40, doc.y).lineTo(555, doc.y).strokeColor('#ddd').stroke();
+    doc.moveDown(0.4);
+  });
+
+  doc.moveDown(0.5);
+  doc.fontSize(10).font(bFont).fillColor('#111').text(`Subtotal: ${formatCurrency(subtotal)}`, { align: 'right' });
+  if (discount > 0) doc.text(`Discount (${quote.discountPercent}%): -${formatCurrency(discount)}`, { align: 'right' });
+  doc.fontSize(14).font(hFont).fillColor(accentColor).text(`Total: ${formatCurrency(total)}`, { align: 'right' });
+  if (quote.terms) {
+    doc.moveDown(1.5);
+    doc.fontSize(10).font(hFont).fillColor('#111').text('Terms and conditions');
+    doc.fontSize(9).font(bFont).fillColor('#444').text(quote.terms, { width: 515 });
+  }
+}
+
+function buildDeliveryChallanPdf(doc, kit, data, accentColor, headingFont, bodyFont) {
+  const challan = data.deliveryChallan || {};
+  const hFont = safePdfFont(headingFont, 'Helvetica-Bold');
+  const bFont = safePdfFont(bodyFont, 'Helvetica');
+  const reasonLabels = {
+    sale: 'Sale',
+    sample: 'Sample',
+    job_work: 'Job work',
+    repair: 'Repair',
+    stock_transfer: 'Stock transfer',
+    other: 'Other',
+  };
+  const columns = { number: 42, description: 72, hsn: 330, quantity: 420, unit: 500 };
+
+  const drawTableHeader = () => {
+    const headerY = doc.y;
+    doc.rect(40, headerY, 515, 22).fill(accentColor);
+    doc.fontSize(9).font(hFont).fillColor('#fff');
+    doc.text('#', columns.number, headerY + 6, { width: 24 });
+    doc.text('Description', columns.description, headerY + 6, { width: 245 });
+    doc.text('HSN', columns.hsn, headerY + 6, { width: 65, align: 'right' });
+    doc.text('Qty', columns.quantity, headerY + 6, { width: 45, align: 'right' });
+    doc.text('Unit', columns.unit, headerY + 6, { width: 50, align: 'right' });
+    doc.y = headerY + 30;
+  };
+
+  doc.fontSize(22).font(hFont).fillColor(accentColor).text('DELIVERY CHALLAN', { align: 'center' });
+  doc.moveDown(0.35);
+  doc.fontSize(9).font(bFont).fillColor('#666').text('Goods movement document · Not a tax invoice', { align: 'center' });
+  doc.moveDown(1);
+  doc.fontSize(10).font(hFont).fillColor('#111').text(`Challan number: ${challan.challanNumber || ''}`);
+  doc.fontSize(9).font(bFont).fillColor('#444').text(`Challan date: ${challan.issueDate || ''}`);
+  doc.moveDown(0.6);
+
+  doc.fontSize(11).font(hFont).fillColor('#111').text(challan.senderName || kit?.name || 'Sender');
+  if (challan.senderAddress) doc.fontSize(9).font(bFont).fillColor('#444').text(challan.senderAddress);
+  doc.moveDown(0.6);
+  doc.fontSize(9).font(hFont).fillColor('#111').text('Deliver to');
+  doc.fontSize(10).font(bFont).fillColor('#444').text(challan.recipientName || '');
+  if (challan.recipientAddress) doc.text(challan.recipientAddress);
+  if (challan.recipientGstin) doc.text(`GSTIN: ${challan.recipientGstin}`);
+  doc.moveDown(0.6);
+  doc.text(`Reason for movement: ${reasonLabels[challan.reason] || challan.reason || ''}`);
+  if (challan.referenceNumber) doc.text(`Reference: ${challan.referenceNumber}`);
+  if (challan.transporterName) doc.text(`Transporter: ${challan.transporterName}`);
+  if (challan.vehicleNumber) doc.text(`Vehicle number: ${challan.vehicleNumber}`);
+  if (challan.transportDocumentNumber) doc.text(`Transport document: ${challan.transportDocumentNumber}`);
+  doc.moveDown(0.8);
+
+  drawTableHeader();
+  doc.fontSize(9).font(bFont).fillColor('#111');
+  (challan.lineItems || []).forEach((item, index) => {
+    const descriptionHeight = doc.heightOfString(item.description || '', { width: 245 });
+    const rowHeight = Math.max(28, descriptionHeight + 10);
+    if (doc.y + rowHeight > 745) {
+      doc.addPage();
+      drawTableHeader();
+      doc.fontSize(9).font(bFont).fillColor('#111');
+    }
+    const rowY = doc.y;
+    doc.text(String(index + 1), columns.number, rowY, { width: 24 });
+    doc.text(item.description || '', columns.description, rowY, { width: 245 });
+    doc.text(item.hsnCode || '—', columns.hsn, rowY, { width: 65, align: 'right' });
+    doc.text(String(item.quantity), columns.quantity, rowY, { width: 45, align: 'right' });
+    doc.text(item.unit || '—', columns.unit, rowY, { width: 50, align: 'right' });
+    doc.y = rowY + rowHeight;
+    doc.moveTo(40, doc.y).lineTo(555, doc.y).strokeColor('#ddd').stroke();
+    doc.moveDown(0.35);
+  });
+
+  if (challan.terms) {
+    doc.moveDown(0.8);
+    doc.fontSize(9).font(hFont).fillColor('#111').text('Notes');
+    doc.fontSize(9).font(bFont).fillColor('#444').text(challan.terms, { width: 515 });
+  }
+  doc.moveDown(2);
+  if (doc.y > 720) doc.addPage();
+  const signatureY = doc.y;
+  doc.fontSize(9).font(bFont).fillColor('#444');
+  doc.text('Prepared by: ____________________', 40, signatureY, { width: 240 });
+  doc.text('Received by: ____________________', 315, signatureY, { width: 240, align: 'right' });
+}
+
+function buildPurchaseOrderPdf(doc, kit, data, accentColor, headingFont, bodyFont) {
+  const po = data.purchaseOrder || {};
+  const hFont = safePdfFont(headingFont, 'Helvetica-Bold');
+  const bFont = safePdfFont(bodyFont, 'Helvetica');
+  const subtotal = (po.lineItems || []).reduce((sum, item) => sum + (Number(item.quantity) || 0) * (Number(item.rate) || 0), 0);
+  const discount = subtotal * (Number(po.discountPercent) || 0) / 100;
+  const total = subtotal - discount;
+  const formatCurrency = (amount) => `INR ${amount.toFixed(2)}`;
+
+  doc.fontSize(22).font(hFont).fillColor(accentColor).text('PURCHASE ORDER', { align: 'right' });
+  doc.moveDown(0.5);
+  doc.fontSize(12).font(hFont).fillColor('#111').text(po.poNumber || 'Purchase order');
+  doc.fontSize(10).font(bFont).fillColor('#444').text(`Date: ${po.issueDate || ''}`);
+  if (po.expectedDate) doc.text(`Expected: ${po.expectedDate}`);
+  doc.moveDown(0.8);
+  doc.fontSize(10).font(hFont).fillColor('#111').text('Vendor');
+  doc.fontSize(10).font(bFont).fillColor('#444').text(po.vendorName || '');
+  if (po.vendorEmail) doc.text(po.vendorEmail);
+  if (po.vendorAddress) doc.text(po.vendorAddress);
+  if (po.shipTo) {
+    doc.moveDown(0.5);
+    doc.font(hFont).text('Ship to');
+    doc.font(bFont).text(po.shipTo);
+  }
+  doc.moveDown(1);
+
+  const columns = { number: 42, description: 72, hsn: 315, quantity: 385, unit: 445, rate: 490, amount: 540 };
+  const headerY = doc.y;
+  doc.rect(40, headerY, 515, 22).fill(accentColor);
+  doc.fontSize(8).font(hFont).fillColor('#fff');
+  doc.text('#', columns.number, headerY + 6, { width: 22 });
+  doc.text('Description', columns.description, headerY + 6, { width: 235 });
+  doc.text('HSN', columns.hsn, headerY + 6, { width: 60, align: 'right' });
+  doc.text('Qty', columns.quantity, headerY + 6, { width: 45, align: 'right' });
+  doc.text('Unit', columns.unit, headerY + 6, { width: 40, align: 'right' });
+  doc.text('Rate', columns.rate, headerY + 6, { width: 45, align: 'right' });
+  doc.text('Amount', columns.amount, headerY + 6, { width: 15, align: 'right' });
+  doc.y = headerY + 30;
+
+  doc.fontSize(8).font(bFont).fillColor('#111');
+  (po.lineItems || []).forEach((item, index) => {
+    const rowY = doc.y;
+    doc.text(String(index + 1), columns.number, rowY, { width: 22 });
+    doc.text(item.description || '', columns.description, rowY, { width: 230 });
+    doc.text(item.hsnCode || '—', columns.hsn, rowY, { width: 60, align: 'right' });
+    doc.text(String(item.quantity), columns.quantity, rowY, { width: 45, align: 'right' });
+    doc.text(item.unit || '—', columns.unit, rowY, { width: 40, align: 'right' });
+    doc.text(formatCurrency(item.rate), columns.rate, rowY, { width: 45, align: 'right' });
+    doc.text(formatCurrency(item.quantity * item.rate), 540, rowY, { width: 15, align: 'right' });
+    doc.moveDown(1.5);
+    doc.moveTo(40, doc.y).lineTo(555, doc.y).strokeColor('#ddd').stroke();
+    doc.moveDown(0.4);
+  });
+
+  doc.moveDown(0.5);
+  doc.fontSize(10).font(bFont).fillColor('#111').text(`Subtotal: ${formatCurrency(subtotal)}`, { align: 'right' });
+  if (discount > 0) doc.text(`Discount (${po.discountPercent}%): -${formatCurrency(discount)}`, { align: 'right' });
+  doc.fontSize(14).font(hFont).fillColor(accentColor).text(`Total: ${formatCurrency(total)}`, { align: 'right' });
+  if (po.terms) {
+    doc.moveDown(1.2);
+    doc.fontSize(10).font(hFont).fillColor('#111').text('Terms and conditions');
+    doc.fontSize(9).font(bFont).fillColor('#444').text(po.terms, { width: 515 });
+  }
+  doc.moveDown(1);
+  doc.fontSize(9).font(bFont).fillColor('#444').text(`Status: ${(po.status || 'draft').toUpperCase()}`);
 }
 
 /**
@@ -817,5 +1187,5 @@ if (!isCloudinary && !isPlaceholder) {
   }
 };
 
-module.exports = { renderCard, renderPdf, downloadAsset, fetchExportedFile };
+module.exports = { renderCard, renderPdf, downloadAsset, fetchExportedFile, generatePdfBuffer, buildInvoiceHtml };
 

@@ -67,8 +67,8 @@ export function AuthProvider({ children }) {
 
   useEffect(() => { loadUser(); }, [loadUser]);
 
-  const login = async (email, password) => {
-    const { data } = await loginUser(email, password);
+  const login = async (email, password, rememberMe = false) => {
+    const { data } = await loginUser(email, password, rememberMe);
 
     // Handle 2FA requirement
     if (data.requires2FA) {

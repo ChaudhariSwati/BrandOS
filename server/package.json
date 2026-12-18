@@ -10,7 +10,9 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "nodemon src/index.js",
-    "seed": "node src/utils/seed.js"
+    "seed": "node src/utils/seed.js",
+    "migrate": "node src/config/indexes.js",
+    "test": "node --test test/*.test.js"
   },
   "keywords": [],
   "author": "",

@@ -45,7 +45,7 @@ export default function Dashboard() {
       .then(([statsResponse, assetsResponse, kitsResponse]) => {
         if (!active) return;
         setStats(statsResponse.data);
-        setAssets(assetsResponse.data);
+        setAssets(Array.isArray(assetsResponse.data) ? assetsResponse.data : (assetsResponse.data.items || []));
         setBrandKits(kitsResponse.data);
       })
       .catch((requestError) => {

@@ -198,10 +198,28 @@ const requireRole = (...allowedRoles) => {
   };
 };
 
+const requireWriteRole = (req, res, next) => {
+  if (!req.user) return res.status(401).json({ message: 'Not authorized' });
+  if (!['owner', 'admin', 'member'].includes(req.user.role)) {
+    return res.status(403).json({ message: 'Forbidden: viewers have read-only access' });
+  }
+  next();
+};
+
+const requireManageRole = (req, res, next) => {
+  if (!req.user) return res.status(401).json({ message: 'Not authorized' });
+  if (!['owner', 'admin'].includes(req.user.role)) {
+    return res.status(403).json({ message: 'Forbidden: only owners and admins can manage this resource' });
+  }
+  next();
+};
+
 module.exports = {
   protect,
   optionalAuth,
   requireRole,
+  requireWriteRole,
+  requireManageRole,
   checkEmailVerified,
   check2FARequired,
 };

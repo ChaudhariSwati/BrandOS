@@ -7,6 +7,11 @@ const navigation = [
   { to: '/', label: 'Dashboard', icon: '⬡', end: true },
   { to: '/brandkits', label: 'Brand Kits', icon: '🎨' },
   { to: '/assets', label: 'Assets', icon: '📦' },
+  { to: '/inventory', label: 'Inventory', icon: '▦' },
+  { to: '/crm', label: 'Contacts', icon: '◎' },
+  { to: '/workflows', label: 'Automation', icon: '⚡' },
+  { to: '/reports', label: 'Reports', icon: '▥' },
+  { to: '/hr-documents', label: 'HR Docs', icon: '🗂️' },
   { to: '/org', label: 'Organization', icon: '⚙️' },
 ];
 

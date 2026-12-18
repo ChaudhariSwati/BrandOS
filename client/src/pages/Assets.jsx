@@ -8,6 +8,11 @@ const typeLabels = {
   card: 'Business card',
   letterhead: 'Letterhead',
   invoice: 'Invoice',
+  'credit-note': 'Credit note',
+  quotation: 'Quotation',
+  'sales-order': 'Sales order',
+  'delivery-challan': 'Delivery challan',
+  'purchase-order': 'Purchase order',
 };
 
 function AssetPreview({ asset, large = false }) {
@@ -27,7 +32,12 @@ function AssetPreview({ asset, large = false }) {
           {asset.brandKit?.logoUrl && <img className="asset-preview-logo" src={asset.brandKit.logoUrl} alt="" loading="lazy" />}
           <span className="asset-preview-type">{typeLabels[asset.type] || asset.type}</span>
           <strong>{title}</strong>
-          {asset.type === 'invoice' && <span className="asset-preview-detail">GST invoice · Branded with {asset.brandKit?.name || 'your brand kit'}</span>}
+          {asset.type === 'invoice' && <span className="asset-preview-detail">{asset.data?.invoiceData?.invoiceNumber || 'GST invoice'} · {asset.data?.invoiceData?.reversedByCreditNote ? 'reversed' : asset.data?.invoiceData?.paymentStatus || 'unpaid'} · {asset.brandKit?.name || 'your brand kit'}</span>}
+          {asset.type === 'credit-note' && <span className="asset-preview-detail">{asset.data?.invoiceData?.creditNoteNumber} · For {asset.data?.invoiceData?.originalInvoiceNumber || 'invoice'}</span>}
+          {asset.type === 'quotation' && <span className="asset-preview-detail">{asset.data?.quoteData?.customerName || 'Customer'} · {asset.data?.quoteData?.status || 'Draft'}</span>}
+          {asset.type === 'sales-order' && <span className="asset-preview-detail">{asset.data?.quoteData?.customerName || 'Customer'} · Sales order</span>}
+          {asset.type === 'delivery-challan' && <span className="asset-preview-detail">{asset.data?.deliveryChallan?.recipientName || 'Recipient'} · {asset.data?.deliveryChallan?.issueDate || 'Goods movement'}</span>}
+          {asset.type === 'purchase-order' && <span className="asset-preview-detail">{asset.data?.purchaseOrder?.vendorName || 'Vendor'} · {asset.data?.purchaseOrder?.status || 'draft'}</span>}
           {asset.type === 'letterhead' && <span className="asset-preview-detail">Company letterhead · A4</span>}
           {asset.type === 'card' && <span className="asset-preview-detail">{asset.brandKit?.name || 'BrandOS'}</span>}
         </div>
@@ -59,7 +69,7 @@ export default function Assets() {
     setError('');
     try {
       const { data } = await listAssets();
-      setAssets(data);
+      setAssets(Array.isArray(data) ? data : (data.items || []));
     } catch (requestError) {
       setError(requestError.response?.data?.message || 'Failed to load assets. Please try again.');
     } finally {
@@ -111,12 +121,13 @@ export default function Assets() {
   }, [filteredAssets]);
 
   const handleSelect = (id) => {
+    if (assets.some((asset) => asset._id === id && asset.type === 'credit-note')) return;
     setSelectedIds((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
   };
 
   const handleSelectVisible = (checked) => {
     setSelectedIds((current) => {
-      const visible = new Set(filteredAssets.map((asset) => asset._id));
+      const visible = new Set(filteredAssets.filter((asset) => asset.type !== 'credit-note').map((asset) => asset._id));
       const keep = current.filter((id) => !visible.has(id));
       return checked ? [...keep, ...visible] : keep;
     });
@@ -188,7 +199,8 @@ export default function Assets() {
     });
   };
 
-  const allVisibleSelected = filteredAssets.length > 0 && filteredAssets.every((asset) => selectedIds.includes(asset._id));
+  const selectableAssets = filteredAssets.filter((asset) => asset.type !== 'credit-note');
+  const allVisibleSelected = selectableAssets.length > 0 && selectableAssets.every((asset) => selectedIds.includes(asset._id));
   const hasFilters = Boolean(query || typeFilter || brandKitFilter);
 
   return (
@@ -199,7 +211,12 @@ export default function Assets() {
           <h1 className="page-title">Assets</h1>
           <p className="assets-subtitle">Find, preview, and export your branded documents.</p>
         </div>
-        <Link to="/assets/card/new?template=business" className="btn btn-primary">＋ New asset</Link>
+        <div className="flex gap-8">
+          <Link to="/assets/delivery-challan/new" className="btn btn-secondary">＋ Delivery challan</Link>
+          <Link to="/assets/purchase-order/new" className="btn btn-secondary">＋ Purchase order</Link>
+          <Link to="/assets/quotation/new" className="btn btn-secondary">＋ New quotation</Link>
+          <Link to="/assets/card/new?template=business" className="btn btn-primary">＋ New asset</Link>
+        </div>
       </header>
 
       <section className="assets-toolbar" aria-label="Asset filters and view options">
@@ -217,6 +234,11 @@ export default function Assets() {
           <option value="card">Business cards</option>
           <option value="letterhead">Letterheads</option>
           <option value="invoice">Invoices</option>
+          <option value="credit-note">Credit notes</option>
+          <option value="quotation">Quotations</option>
+          <option value="sales-order">Sales orders</option>
+          <option value="delivery-challan">Delivery challans</option>
+          <option value="purchase-order">Purchase orders</option>
         </Select>
         <Select className="assets-filter" value={brandKitFilter} onChange={(event) => setBrandKitFilter(event.target.value)} aria-label="Filter by brand kit">
           <option value="">All brand kits</option>
@@ -261,8 +283,8 @@ export default function Assets() {
       ) : assets.length === 0 ? (
         <EmptyState
           title="No assets yet"
-          description="Create a card, letterhead, or invoice to get started."
-          action={<div className="flex gap-8 assets-empty-actions"><Link to="/assets/card/new?template=business" className="btn btn-primary">New business card</Link><Link to="/editor/letterhead" className="btn btn-secondary">New letterhead</Link><Link to="/assets/invoice/new" className="btn btn-secondary">New invoice</Link></div>}
+          description="Create a card, letterhead, quotation, delivery challan, or invoice to get started."
+          action={<div className="flex gap-8 assets-empty-actions"><Link to="/assets/card/new?template=business" className="btn btn-primary">New business card</Link><Link to="/editor/letterhead" className="btn btn-secondary">New letterhead</Link><Link to="/assets/quotation/new" className="btn btn-secondary">New quotation</Link><Link to="/assets/delivery-challan/new" className="btn btn-secondary">New delivery challan</Link><Link to="/assets/invoice/new" className="btn btn-secondary">New invoice</Link></div>}
           className="assets-empty"
         />
       ) : filteredAssets.length === 0 ? (
@@ -277,7 +299,7 @@ export default function Assets() {
           <Table className="assets-table">
             <thead>
               <tr>
-                <th scope="col"><input type="checkbox" checked={allVisibleSelected} onChange={(event) => handleSelectVisible(event.target.checked)} aria-label="Select all visible assets" /></th>
+                <th scope="col"><input type="checkbox" checked={allVisibleSelected} onChange={(event) => handleSelectVisible(event.target.checked)} disabled={selectableAssets.length === 0} aria-label="Select all visible assets" /></th>
                 <th scope="col">Asset</th>
                 <th scope="col">Type</th>
                 <th scope="col">Brand kit</th>
@@ -289,7 +311,7 @@ export default function Assets() {
             <tbody>
               {filteredAssets.map((asset) => (
                 <tr key={asset._id}>
-                  <td data-label="Select"><input type="checkbox" checked={selectedIds.includes(asset._id)} onChange={() => handleSelect(asset._id)} aria-label={`Select ${asset.name}`} /></td>
+                  <td data-label="Select"><input type="checkbox" checked={selectedIds.includes(asset._id)} onChange={() => handleSelect(asset._id)} disabled={asset.type === 'credit-note'} aria-label={`Select ${asset.name}`} /></td>
                   <td data-label="Asset"><button className="asset-name-button" onClick={() => setPreviewing(asset)}>{asset.name}</button></td>
                   <td data-label="Type"><Badge>{typeLabels[asset.type] || asset.type}</Badge></td>
                   <td data-label="Brand kit">{asset.brandKit?.name || '—'}</td>
@@ -297,9 +319,11 @@ export default function Assets() {
                   <td data-label="Updated"><time dateTime={asset.updatedAt}>{new Date(asset.updatedAt).toLocaleDateString()}</time></td>
                   <td data-label="Actions">
                     <div className="asset-actions">
-                      <Button size="sm" onClick={() => navigate(`/assets/${asset.type}/${asset._id}`)}>Edit</Button>
+                      {asset.type === 'credit-note'
+                        ? <Button size="sm" onClick={() => navigate(`/assets/invoice/${asset.data?.invoiceData?.originalInvoiceId}`)}>View invoice</Button>
+                        : <Button size="sm" onClick={() => navigate(`/assets/${asset.type}/${asset._id}`)}>Edit</Button>}
                       <Button variant="primary" size="sm" disabled={exporting === asset._id} onClick={() => handleExport(asset)}>{exporting === asset._id ? 'Exporting…' : 'Export'}</Button>
-                      <Button variant="danger" size="sm" onClick={() => requestDelete([asset._id])}>Delete</Button>
+                      {asset.type !== 'credit-note' && <Button variant="danger" size="sm" onClick={() => requestDelete([asset._id])}>Delete</Button>}
                     </div>
                   </td>
                 </tr>
@@ -312,7 +336,7 @@ export default function Assets() {
           {filteredAssets.map((asset) => (
             <article className="card asset-card" key={asset._id}>
               <label className="asset-select">
-                <input type="checkbox" checked={selectedIds.includes(asset._id)} onChange={() => handleSelect(asset._id)} aria-label={`Select ${asset.name}`} />
+                <input type="checkbox" checked={selectedIds.includes(asset._id)} onChange={() => handleSelect(asset._id)} disabled={asset.type === 'credit-note'} aria-label={`Select ${asset.name}`} />
                 <span>Select</span>
               </label>
               <button className="asset-preview-button" onClick={() => setPreviewing(asset)} aria-label={`Preview ${asset.name}`}>
@@ -325,9 +349,11 @@ export default function Assets() {
                 </div>
                 <p className="asset-card-meta">{asset.brandKit?.name || 'No brand kit'}<span aria-hidden="true"> · </span><time dateTime={asset.updatedAt}>{new Date(asset.updatedAt).toLocaleDateString()}</time></p>
                 <div className="asset-card-actions">
-                  <Button size="sm" onClick={() => navigate(`/assets/${asset.type}/${asset._id}`)}>Edit</Button>
+                  {asset.type === 'credit-note'
+                    ? <Button size="sm" onClick={() => navigate(`/assets/invoice/${asset.data?.invoiceData?.originalInvoiceId}`)}>View invoice</Button>
+                    : <Button size="sm" onClick={() => navigate(`/assets/${asset.type}/${asset._id}`)}>Edit</Button>}
                   <Button variant="primary" size="sm" disabled={exporting === asset._id} onClick={() => handleExport(asset)}>{exporting === asset._id ? 'Exporting…' : 'Export'}</Button>
-                  <Button variant="danger" size="sm" onClick={() => requestDelete([asset._id])} aria-label={`Delete ${asset.name}`}>×</Button>
+                  {asset.type !== 'credit-note' && <Button variant="danger" size="sm" onClick={() => requestDelete([asset._id])} aria-label={`Delete ${asset.name}`}>×</Button>}
                 </div>
               </div>
             </article>
@@ -358,7 +384,9 @@ export default function Assets() {
           <p className="asset-preview-caption">{typeLabels[previewing.type] || previewing.type} · {previewing.brandKit?.name || 'No brand kit'}</p>
           <div className="modal-actions">
             <Button onClick={() => setPreviewing(null)}>Close</Button>
-            <Button variant="primary" onClick={() => { setPreviewing(null); navigate(`/assets/${previewing.type}/${previewing._id}`); }}>Edit asset</Button>
+            {previewing.type === 'credit-note'
+              ? <Button variant="primary" onClick={() => { setPreviewing(null); navigate(`/assets/invoice/${previewing.data?.invoiceData?.originalInvoiceId}`); }}>View source invoice</Button>
+              : <Button variant="primary" onClick={() => { setPreviewing(null); navigate(`/assets/${previewing.type}/${previewing._id}`); }}>Edit asset</Button>}
           </div>
         </Modal>
       )}

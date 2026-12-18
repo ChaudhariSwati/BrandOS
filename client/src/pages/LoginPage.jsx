@@ -47,7 +47,7 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      const result = await login(email.trim().toLowerCase(), password);
+      const result = await login(email.trim().toLowerCase(), password, rememberMe);
 
       if (result?.requires2FA) {
         navigate('/2fa', { state: { tempToken: result.tempToken } });

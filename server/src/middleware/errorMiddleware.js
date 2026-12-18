@@ -65,6 +65,14 @@ const errorHandler = (err, req, res, next) => {
       ...logMeta,
       stack: process.env.NODE_ENV !== 'production' ? err.stack : undefined,
     });
+    if (process.env.SENTRY_DSN) {
+      try {
+        const Sentry = require('@sentry/node');
+        Sentry.captureException(err, { extra: logMeta });
+      } catch {
+        // Optional error tracking must never replace the API error response.
+      }
+    }
   } else if (statusCode >= 400) {
     logger.warn(`[${req.requestId}] ${err.message}`, logMeta);
   }

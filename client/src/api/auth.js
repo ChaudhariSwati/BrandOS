@@ -4,7 +4,8 @@ import api from './client';
 export const getDevEmails = () => api.get('/dev/emails');
 
 // ─── Email/Password Auth ───────────────────────────────────────────────
-export const loginUser = (email, password) => api.post('/auth/login', { email, password });
+export const loginUser = (email, password, rememberMe = false) =>
+  api.post('/auth/login', { email, password, rememberMe });
 export const signupUser = (name, email, password, orgName) =>
   api.post('/auth/signup', { name, email, password, orgName });
 export const googleLoginUser = (credential) => api.post('/auth/google', { credential });

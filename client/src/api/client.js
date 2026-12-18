@@ -38,8 +38,17 @@ const DEMO_REWRITES = [
   { from: '/orgs/current', to: '/demo/org' },
   { from: '/orgs/stats', to: '/demo/stats' },
   { from: '/orgs/members', to: '/demo/members' },
+  { from: '/orgs/invites', to: '/demo/invites' },
   { from: '/brandkits', to: '/demo/brandkits' },
   { from: '/assets', to: '/demo/assets' },
+  { from: '/hr-documents', to: '/demo/hr-documents' },
+  { from: '/inventory', to: '/demo/inventory' },
+  { from: '/crm', to: '/demo/crm' },
+  { from: '/workflows', to: '/demo/workflows' },
+  { from: '/reports', to: '/demo/reports' },
+  { from: '/ai/generate-card', to: '/demo/ai/generate-card' },
+  { from: '/ai/generate-card-copy', to: '/demo/ai/generate-card-copy' },
+  { from: '/ai/health', to: '/demo/ai/health' },
 ];
 
 // Attach access token to every request; rewrite URLs in demo mode

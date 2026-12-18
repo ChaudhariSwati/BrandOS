@@ -5,6 +5,15 @@ export const getAsset = (id) => api.get(`/assets/${id}`);
 export const createAsset = (data) => api.post('/assets', data);
 export const updateAsset = (id, data) => api.put(`/assets/${id}`, data);
 export const deleteAsset = (id) => api.delete(`/assets/${id}`);
+export const convertQuotationToOrder = (id) => api.post(`/assets/${id}/convert-to-order`);
+export const convertOrderToInvoice = (id) => api.post(`/assets/${id}/convert-to-invoice`);
+export const recordInvoicePayment = (id, data) => api.post(`/assets/${id}/payments`, data);
+export const sendInvoicePaymentReminder = (id) => api.post(`/assets/${id}/payment-reminder`);
+export const getRecurringInvoiceSchedule = (id) => api.get(`/assets/${id}/recurrence`);
+export const saveRecurringInvoiceSchedule = (id, data) => api.put(`/assets/${id}/recurrence`, data);
+export const deleteRecurringInvoiceSchedule = (id) => api.delete(`/assets/${id}/recurrence`);
+export const createCreditNote = (id, data) => api.post(`/assets/${id}/credit-notes`, data);
+export const updateSalesOrderStatus = (id, data) => api.post(`/assets/${id}/status`, data);
 export const renderCard = (assetId) => api.post('/export/render-card', { assetId });
 export const renderPdf = (assetId) => api.post('/export/render-pdf', { assetId });
 

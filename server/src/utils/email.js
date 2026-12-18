@@ -37,13 +37,17 @@ function getTransporter() {
   return transporter;
 }
 
+function isSmtpConfigured() {
+  return !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+}
+
 /**
  * Send an email.
  * If SMTP is configured, sends for real AND stores in dev inbox.
  * If no SMTP, logs to console and stores in dev inbox.
  */
 async function sendEmail({ to, subject, text, html }) {
-  const hasSmtp = !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+  const hasSmtp = isSmtpConfigured();
 
   // Store in in-memory dev inbox (always — useful for both modes)
   devEmailStore.push({
@@ -162,6 +166,7 @@ function clearDevEmails() {
 
 module.exports = {
   sendEmail,
+  isSmtpConfigured,
   sendPasswordResetEmail,
   sendVerificationEmail,
   sendOTPEmail,
