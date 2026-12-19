@@ -35,7 +35,7 @@
   ],
   "crons": [
     { "path": "/api/cron/recurring-invoices", "schedule": "0 2 * * *" },
-    { "path": "/api/cron/background-jobs", "schedule": "*/5 * * * *" }
+    { "path": "/api/cron/background-jobs", "schedule": "0 0 * * *" }
   ]
 }
 
